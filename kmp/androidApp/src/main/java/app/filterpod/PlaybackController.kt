@@ -211,7 +211,7 @@ class PlaybackController(
         service()?.setSkipIncrements(settings.skipBackSec * 1000L, settings.skipForwardSec * 1000L)
         PlaybackService.pendingSkipBackMs = settings.skipBackSec * 1000L
         PlaybackService.pendingSkipForwardMs = settings.skipForwardSec * 1000L
-        if (_state.value.episode == null) restoreLast()
+        restoreLastIfIdle()
     }
 
     private suspend fun adoptRunning(snap: PlaybackService.Snapshot) {
@@ -234,14 +234,23 @@ class PlaybackController(
         endedHandled = false
     }
 
-    /** Puts the last-played episode back on screen without loading the player. */
-    private suspend fun restoreLast() {
+    /**
+     * Puts the last-played episode back on screen without loading the player, if
+     * nothing is on screen yet.
+     *
+     * Called again after the startup feed refresh, not just from [start]. Progress
+     * rows survive a backup restore but episode rows do not: on a freshly restored
+     * phone the episode is not in the database until its feed is fetched, so the
+     * first attempt finds nothing and the mini player stays empty, also shifting the
+     * Continue row, which leaves out whatever the mini player shows.
+     */
+    suspend fun restoreLastIfIdle() {
+        if (_state.value.episode != null) return
         val recent = repo.listInProgress(limit = 1).firstOrNull() ?: return
         val episode = repo.getEpisode(recent.episodeId) ?: return
-        if (_state.value.episode != null) return
         val podcast = repo.getPodcast(episode.podcastId)
         val map = repo.getFilterMap(episode.id)
-        _state.value = UiState(
+        val restored = UiState(
             episode = episode,
             podcast = podcast,
             state = "paused",
@@ -252,6 +261,14 @@ class PlaybackController(
             analyzedRanges = map?.analyzedRanges ?: emptyList(),
             loaded = false,
         )
+        // Compare-and-set, not a check then an assignment: the lookups above suspend,
+        // and by the post-refresh call the listener may have opened an episode in the
+        // meantime, which a stale restore must not replace.
+        while (true) {
+            val current = _state.value
+            if (current.episode != null) return
+            if (_state.compareAndSet(current, restored)) return
+        }
     }
 
     // --- open/play ------------------------------------------------------------

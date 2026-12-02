@@ -1,6 +1,6 @@
 # FilterPod Privacy Policy
 
-*Last updated: September 28, 2026*
+*Last updated: December 2, 2026*
 
 FilterPod does not collect your data. The app never talks to a FilterPod server, and
 there is no account, no analytics, no advertising SDK, and no crash reporting. Nothing
@@ -28,15 +28,13 @@ may store a compact FilterPod backup in the user's Google account. It contains o
 - Listening progress and queue.
 - Settings, filter profiles, and user-added blocked or allowed words.
 
+FilterPod keeps this compact copy as a single file in its private application storage and
+updates it as the library changes; that file is the only thing Android's backup includes.
 Android controls when that backup is made and restored. It is protected by the user's
 Google Account credentials and, on supported devices, the device screen lock. FilterPod's
 developer cannot access it. Android may restore it when the app is reinstalled or moved
-to another Android device.
-
-Settings also offers **Export backup**, which writes the same compact data to a document
-location the user chooses, such as Downloads or Google Drive. That document remains under
-the user's control and may remain after uninstall. **Import backup** reads only a document
-the user explicitly selects.
+to another Android device, and FilterPod reads it once, on the first launch after
+installation.
 
 ## Network requests the app makes
 
