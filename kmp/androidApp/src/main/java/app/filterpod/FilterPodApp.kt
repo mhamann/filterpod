@@ -107,9 +107,10 @@ class FilterPodApp : Application(), coil3.SingletonImageLoader.Factory {
         appScope.launch {
             repo.initialize()
 
-            // The cutover: same applicationId as the Capacitor app, so its continuous
-            // full-state backup is simply present in our files dir on first launch
-            // after the upgrade. Runs once, stamps, and never again.
+            // First launch adopts the library snapshot if one is present: written by
+            // the Capacitor app before the in-place upgrade, or restored by Android
+            // backup / device transfer onto a new phone. Runs once, stamps, and never
+            // again.
             val backupFile = File(filesDir, BackupImporter.BACKUP_RELATIVE_PATH)
             val imported = BackupImporter(repo).importAtFirstLaunch(
                 contents = backupFile.takeIf { it.exists() }?.readText(),
@@ -118,10 +119,14 @@ class FilterPodApp : Application(), coil3.SingletonImageLoader.Factory {
             if (imported != null) {
                 android.util.Log.i(
                     "FilterPod",
-                    "imported Capacitor state: ${imported.subscriptions} subscription(s), " +
+                    "imported library backup: ${imported.subscriptions} subscription(s), " +
                         "${imported.progress} progress row(s), ${imported.queue} queued",
                 )
             }
+
+            // Only now: before the import, the snapshot would be of an empty database,
+            // written over the very file a restore just delivered.
+            LibraryBackupSync(this@FilterPodApp, repo).start(appScope)
 
             controller.start()
 

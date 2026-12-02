@@ -19,6 +19,8 @@ import app.filterpod.shared.model.WordOverride
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.builtins.ListSerializer
@@ -347,6 +349,10 @@ class Repo(
             .take(limit)
     }
 
+    suspend fun listAllProgress(): List<Progress> = withContext(io) {
+        q.listAllProgress().executeAsList().map { json.decodeFromString(Progress.serializer(), it) }
+    }
+
     fun observeProgress(): Flow<List<Progress>> =
         q.listAllProgress().asFlow().mapToList(io).mapListJson(Progress.serializer())
 
@@ -510,6 +516,26 @@ class Repo(
 
     suspend fun getKv(key: String): String? = withContext(io) { q.getKv(key).executeAsOneOrNull() }
     suspend fun putKv(key: String, value: String) = withContext(io) { q.putKv(key, value) }
+
+    // --- backup --------------------------------------------------------------
+
+    /**
+     * Emits when any table the library backup draws on changes, plus once per table
+     * on collection. SQLDelight notifies per table, so the kv query also fires for
+     * the one-time stamps — harmless, since a rewrite of the snapshot is idempotent.
+     *
+     * The podcast table is deliberately not watched: every feed refresh rewrites it
+     * (fetch timestamps) without changing anything a restore needs, and the rows the
+     * backup does need are written before the subscription that makes them matter.
+     */
+    fun observeBackupInputs(): Flow<Unit> = merge(
+        q.listSubscriptions().asFlow(),
+        q.listAllProgress().asFlow(),
+        q.listQueue().asFlow(),
+        q.listFilterProfiles().asFlow(),
+        q.listWordOverrides().asFlow(),
+        q.getKv(KEY_SETTINGS).asFlow(),
+    ).map { }
 
     private fun mergePodcast(existing: Podcast, incoming: Podcast): Podcast = incoming.copy(
         // Refresh must not erase validators or history the incoming row lacks.

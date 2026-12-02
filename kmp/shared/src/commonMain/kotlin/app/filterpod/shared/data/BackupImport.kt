@@ -11,12 +11,14 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 /**
- * Reads the Capacitor app's library backup, ported from src/data/backup.ts.
+ * Reads the library backup, ported from the Capacitor app's src/data/backup.ts.
  *
- * This is the cutover path: the old app continuously snapshots every irreplaceable
- * table (subscriptions, progress, queue, settings, profiles, word overrides) to
- * files/filterpod/backup/library.json, and because the KMP app ships under the same
- * applicationId, that file is simply *there* on first launch after the upgrade.
+ * The file at files/filterpod/backup/library.json snapshots every irreplaceable
+ * table (subscriptions, progress, queue, settings, profiles, word overrides). It
+ * reaches a first launch two ways: the Capacitor app wrote it before the in-place
+ * upgrade to this app, and this app keeps it current (see [LibrarySnapshotter]) so
+ * that Android's Auto Backup and device transfer, which carry only that file, can
+ * restore it onto a fresh install on a new phone.
  * Episode metadata, audio, models and filter maps are deliberately absent — feeds,
  * downloads and filtering rebuild those, and episode ids are deterministic
  * (see Ids.kt) so rebuilt rows reattach to imported history.
@@ -57,6 +59,20 @@ data class LibraryBackup(
             completionThresholdSec, autoDownloadOnWifiOnly, maxStorageBytes,
             whisperModel, theme,
         )
+
+        companion object {
+            fun from(settings: Settings) = SettingsRow(
+                activeFilterProfileId = settings.activeFilterProfileId,
+                playbackRate = settings.playbackRate,
+                skipForwardSec = settings.skipForwardSec,
+                skipBackSec = settings.skipBackSec,
+                completionThresholdSec = settings.completionThresholdSec,
+                autoDownloadOnWifiOnly = settings.autoDownloadOnWifiOnly,
+                maxStorageBytes = settings.maxStorageBytes,
+                whisperModel = settings.whisperModel,
+                theme = settings.theme,
+            )
+        }
     }
 }
 
@@ -146,7 +162,10 @@ class BackupImporter(private val repo: Repo) {
     }
 
     companion object {
-        /** Where the Capacitor app keeps its snapshot, relative to the app files dir. */
+        /**
+         * Where the snapshot lives, relative to the app files dir. The backup rules in
+         * androidApp/src/main/res/xml name this exact path; change them together.
+         */
         const val BACKUP_RELATIVE_PATH = "filterpod/backup/library.json"
     }
 }
