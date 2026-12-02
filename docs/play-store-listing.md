@@ -69,8 +69,8 @@ your device: speech recognition runs locally using Whisper. Once the speech mode
 downloaded, filtering works with no connection at all.
 
 Android can keep an encrypted backup of your subscriptions, settings and listening
-progress in your Google account, without uploading audio, transcripts or downloads. You
-can also export a portable backup file you control.
+progress in your Google account, without uploading audio, transcripts or downloads, so a
+new phone picks up where the old one left off.
 
 **Choose how much to cut**
 
@@ -104,8 +104,8 @@ untrue:
 
 **"Audio and transcripts never leave your device"** is literally true — there is no
 filtering backend. Do not broaden that to "nothing leaves": Android's optional encrypted
-backup contains library choices, settings and listening progress, and users can explicitly
-export the same data to a document provider.
+backup contains library choices, settings and listening progress. There is no manual
+export, so the copy must not promise one.
 
 **"Before you hear it"** holds because cuts are decided ahead of the playhead rather than
 on reaching the word. It is not a guarantee of perfection, and the listing should never
@@ -147,9 +147,8 @@ old React interface and no longer resembles what installs.
 ## Data safety form
 
 There is still no data collected or shared by the developer: no backend or analytics
-receives it. Android Auto Backup is an operating-system service, and a manual export is a
-user-directed transfer to a document provider the user chooses. The privacy policy must
-nevertheless disclose both clearly. Recheck the current Play Console wording when filing
+receives it. Android Auto Backup is an operating-system service, which the privacy policy
+must nevertheless disclose clearly. Recheck the current Play Console wording when filing
 the form; searches go to Apple's public podcast directory and audio comes from podcast
 hosts directly, neither of which is collection by the developer.
 

@@ -116,7 +116,7 @@ You can add your own words to cut, or exempt words from the built-in list, in Se
 ## Privacy
 
 There is no FilterPod server, account or analytics, and transcription happens on-device.
-Android's optional encrypted backup and the user-controlled JSON export are described in
+Android's optional encrypted backup, and exactly what it contains, is described in
 [PRIVACY.md](PRIVACY.md) at the length app stores require.
 
 ## Contributing
