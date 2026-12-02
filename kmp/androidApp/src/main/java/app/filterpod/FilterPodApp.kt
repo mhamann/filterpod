@@ -134,6 +134,9 @@ class FilterPodApp : Application(), coil3.SingletonImageLoader.Factory {
             // episodes apply auto-queue/auto-download rules), then sweep the
             // downloaded backlog for missing filter maps.
             runCatching { subscriptions.refreshAndAutoDownload() }
+            // After a restore the last-played episode only exists once its feed has
+            // been fetched; this second attempt is what puts it back on screen.
+            controller.restoreLastIfIdle()
             prefilter.prefilterDownloadedBacklog()
         }
     }
