@@ -49,6 +49,14 @@ describe("episodePage", () => {
     expect(out).toContain('<a href="https://example.com/x?y=1&amp;z=2" rel="nofollow noopener ugc"');
   });
 
+  it("ends a quoted or bracketed URL where the address ends", () => {
+    const page = (description: string) =>
+      episodePage({ show, item: { ...item, description }, startSec: null, apps: [], release, url: "https://x/" });
+    expect(page('see "https://example.com/a" now')).toContain('<a href="https://example.com/a" rel=');
+    expect(page("<https://example.com/b>")).toContain('<a href="https://example.com/b" rel=');
+    expect(page("it's https://example.com/c'")).toContain('<a href="https://example.com/c" rel=');
+  });
+
   it("draws the shared position", () => {
     expect(out).toContain("Starts at 12:34");
     expect(out).toContain("−47:26");
