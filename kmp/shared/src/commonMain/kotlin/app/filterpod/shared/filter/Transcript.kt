@@ -119,7 +119,10 @@ private fun truthy(element: JsonElement?): Boolean = when {
     else -> true
 }
 
-/** The Podcasting 2.0 speech-to-text JSON format, which does carry word timings. */
+/**
+ * The Podcasting 2.0 JSON format. A segment is whatever the publisher made it: one word
+ * from some hosts, a whole sentence from others. [fetchTranscript] tells them apart.
+ */
 internal fun parseJsonTranscript(content: String): List<TimedWord>? {
     val parsed = try {
         Json.parseToJsonElement(content)
@@ -135,6 +138,9 @@ internal fun parseJsonTranscript(content: String): List<TimedWord>? {
         val startTime = segment["startTime"]
         if (!truthy(body) || startTime == null || startTime is JsonNull) continue
 
+        // A segment that cannot be placed in time says nothing about any stretch of it.
+        if (!jsNumberOf(startTime).isFinite()) continue
+
         val endTime = segment["endTime"]
         words += TimedWord(
             word = ((body as? JsonPrimitive)?.content ?: body.toString()).trim(),
@@ -142,7 +148,7 @@ internal fun parseJsonTranscript(content: String): List<TimedWord>? {
             endSec = if (endTime == null || endTime is JsonNull) {
                 jsNumberOf(startTime) + 0.3
             } else {
-                jsNumberOf(endTime)
+                jsNumberOf(endTime).takeIf { it.isFinite() } ?: (jsNumberOf(startTime) + 0.3)
             },
         )
     }
@@ -159,7 +165,9 @@ class FetchedTranscript(
 /** Fetches the best available transcript for an episode, or null if none work. */
 suspend fun fetchTranscript(http: Http, refs: List<TranscriptRef>): FetchedTranscript? {
     // JSON carries word timings and is worth trying first; VTT is the most widely published.
-    val ordered = refs.sortedBy { rank(it.type) }
+    // Translations are left out: the wordlist is English, so a Spanish transcript would
+    // "prove" any episode clean.
+    val ordered = refs.filter { isEnglish(it.language) }.sortedBy { rank(it.type) }
 
     for (ref in ordered) {
         try {
@@ -170,6 +178,15 @@ suspend fun fetchTranscript(http: Http, refs: List<TranscriptRef>): FetchedTrans
             if (ref.type == "application/json") {
                 val words = parseJsonTranscript(content)
                 if (!words.isNullOrEmpty()) {
+                    // Sentences are cues, not words. Matched as one word each they equal
+                    // nothing on any list, and the episode would be declared clean with
+                    // every flagged word still in it.
+                    if (words.any { WHITESPACE.containsMatchIn(it.word) }) {
+                        return FetchedTranscript(
+                            cues = words.map { Cue(it.startSec, it.endSec, it.word) },
+                            words = null,
+                        )
+                    }
                     return FetchedTranscript(cues = emptyList(), words = words)
                 }
                 continue
@@ -185,6 +202,10 @@ suspend fun fetchTranscript(http: Http, refs: List<TranscriptRef>): FetchedTrans
     }
     return null
 }
+
+/** Unlabelled counts as English: most feeds never state the language. */
+private fun isEnglish(language: String?): Boolean =
+    language.isNullOrBlank() || language.trim().lowercase().let { it == "en" || it.startsWith("en-") || it.startsWith("en_") }
 
 private fun rank(type: String): Int = when (type) {
     "application/json" -> 0

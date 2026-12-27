@@ -206,10 +206,20 @@ object AudioDecoder {
         val toUs = (to * 1_000_000).toLong()
         extractor.seekTo(fromUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
 
+        /*
+         * What the decoder puts out, which is not always what the track declares: HE-AAC
+         * is commonly labelled with its core rate and channel count and decodes to twice
+         * the rate, or to stereo. Read as the declared format, that audio is stretched to
+         * double length and every word in it is misheard and mistimed. The decoder
+         * announces the real format before its first buffer.
+         */
+        var outputRate = sourceRate
+        var outputChannels = channels
+
         // Sized from the window, with a little slack for decoder overshoot. This is the
         // whole memory budget for the decode: 45s at 48kHz is ~8.6MB, not hundreds.
-        val capacity = ceil(windowSec * sourceRate).toInt() + sourceRate
-        val decoded = FloatArray(capacity)
+        fun capacityAt(rate: Int) = ceil(windowSec * rate).toInt() + rate
+        var decoded = FloatArray(capacityAt(sourceRate))
         var written = 0
 
         val codec = MediaCodec.createDecoderByType(mime)
@@ -221,7 +231,7 @@ object AudioDecoder {
         var sawOutputEnd = false
 
         try {
-            while (!sawOutputEnd && written < capacity) {
+            while (!sawOutputEnd && written < decoded.size) {
                 if (!sawInputEnd) {
                     val inputIndex = codec.dequeueInputBuffer(10_000)
                     if (inputIndex >= 0) {
@@ -242,13 +252,21 @@ object AudioDecoder {
                 }
 
                 val outputIndex = codec.dequeueOutputBuffer(bufferInfo, 10_000)
-                if (outputIndex >= 0) {
+                if (outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    val actual = codec.outputFormat
+                    val rate = actual.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                    outputChannels = actual.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                    if (rate != outputRate && written == 0) {
+                        outputRate = rate
+                        decoded = FloatArray(capacityAt(rate))
+                    }
+                } else if (outputIndex >= 0) {
                     if (bufferInfo.size > 0) {
                         written += appendMonoFloats(
                             buffer = codec.getOutputBuffer(outputIndex)!!,
                             info = bufferInfo,
-                            channels = channels,
-                            sourceRate = sourceRate,
+                            channels = outputChannels,
+                            sourceRate = outputRate,
                             fromUs = fromUs,
                             out = decoded,
                             offset = written,
@@ -266,8 +284,8 @@ object AudioDecoder {
             extractor.release()
         }
 
-        val filled = if (written == capacity) decoded else decoded.copyOf(written)
-        return resample(filled, sourceRate, TARGET_SAMPLE_RATE)
+        val filled = if (written == decoded.size) decoded else decoded.copyOf(written)
+        return resample(filled, outputRate, TARGET_SAMPLE_RATE)
     }
 
     /**

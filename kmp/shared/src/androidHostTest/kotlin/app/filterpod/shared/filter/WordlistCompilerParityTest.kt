@@ -101,4 +101,28 @@ class WordlistCompilerParityTest {
         assertTrue(compiled.exact.isEmpty())
         assertTrue(compiled.phrases.isEmpty())
     }
+
+    private val family get() = DEFAULT_PROFILES.first { it.id == "family" }
+
+    @Test
+    fun allowingAPhraseTakesItOffTheList() {
+        val phrase = rot13("bu zl tbq")
+        assertTrue(compileWordlist(family).phrases.any { it.entry.term == phrase })
+        val compiled = compileWordlist(family, listOf(WordOverride(phrase, WordOverride.ACTION_ALLOW)))
+        assertTrue(compiled.phrases.none { it.entry.term == phrase })
+    }
+
+    @Test
+    fun aWordTheUserBlocksIsBlockedEvenIfInflectionsMayNotProduceIt() {
+        val compiled = compileWordlist(family, listOf(WordOverride("dude", WordOverride.ACTION_BLOCK)))
+        assertTrue("dude" in compiled.exact)
+        // ...while its generated forms still may not shadow a protected word.
+        assertTrue("ducks" !in compileWordlist(family, listOf(WordOverride("duck", WordOverride.ACTION_BLOCK))).exact)
+    }
+
+    @Test
+    fun phraseTokensThatNormalizeToNothingAreDropped() {
+        val compiled = compileWordlist(family, listOf(WordOverride("rock &  roll", WordOverride.ACTION_BLOCK)))
+        assertEquals(listOf("rock", "roll"), compiled.phrases.first { it.entry.term == "rock &  roll" }.words)
+    }
 }

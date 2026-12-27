@@ -3,7 +3,7 @@ package app.filterpod
 import android.content.Context
 import app.filterpod.shared.data.ENGINE_VERSION
 import app.filterpod.shared.data.Repo
-import app.filterpod.shared.data.WORDLIST_VERSION
+import app.filterpod.shared.data.wordlistVersionFor
 import app.filterpod.shared.filter.compileWordlist
 import app.filterpod.shared.model.DownloadState
 import app.filterpod.shared.model.FilterMap
@@ -100,12 +100,13 @@ class Prefilter(
         val cacheKey = pin?.cacheKey(episodeId)
 
         // Already current — engine, wordlist and profile all match — means nothing to do.
-        val stored = repo.getValidFilterMap(episodeId, profile.id)
+        val overrides = repo.listWordOverrides()
+        val wordlistVersion = wordlistVersionFor(overrides)
+        val stored = repo.getValidFilterMap(episodeId, profile.id, wordlistVersion)
         // Work timed against a copy that is no longer this one is not a head start.
         val existing = if (StreamPin.isStale(stored?.audioIdentity, audioIdentity)) null else stored
         if (existing?.status == FilterMapStatus.READY) return
 
-        val overrides = repo.listWordOverrides()
         val compiled = compileWordlist(profile, overrides).toMatcher()
         val model = repo.getSettings().whisperModel
 
@@ -133,24 +134,28 @@ class Prefilter(
             spans = SpanMath.normalizeSpans(
                 spans + SpanMath.spansFromMatches(
                     matches, profile.padBeforeSec, profile.padAfterSec, profile.mergeGapSec,
-                    declared.takeIf { it > 0 },
+                    // Not clamped to the declared duration: this scans past it because it
+                    // is often short, and a clamp there ends such a span before it starts,
+                    // which drops the cut.
+                    durationSec = null,
                 ),
                 profile.mergeGapSec,
             )
             ranges = SpanMath.mergeRanges(ranges + listOf(Range(start, end)))
-            persist(episodeId, profile.id, spans, ranges, declared, audioIdentity, done = false)
+            persist(episodeId, profile.id, wordlistVersion, spans, ranges, declared, audioIdentity, done = false)
 
             // Past the declared end, an empty window means the audio really is over.
             if (start >= declared && words.isEmpty()) break
             start = end
         }
 
-        persist(episodeId, profile.id, spans, ranges, declared, audioIdentity, done = true)
+        persist(episodeId, profile.id, wordlistVersion, spans, ranges, declared, audioIdentity, done = true)
     }
 
     private suspend fun persist(
         episodeId: String,
         profileId: String,
+        wordlistVersion: String,
         spans: List<EngineSpan>,
         ranges: List<Range>,
         durationSec: Double,
@@ -166,7 +171,7 @@ class Prefilter(
                 analyzedRanges = ranges.map { it.toModel() },
                 source = "asr",
                 engineVersion = ENGINE_VERSION,
-                wordlistVersion = WORDLIST_VERSION,
+                wordlistVersion = wordlistVersion,
                 profileId = profileId,
                 audioIdentity = audioIdentity,
                 progress = if (durationSec > 0) minOf(1.0, SpanMath.analyzedSec(ranges) / durationSec) else 0.0,

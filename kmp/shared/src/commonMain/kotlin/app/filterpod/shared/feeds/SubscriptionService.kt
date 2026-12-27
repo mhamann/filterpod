@@ -113,8 +113,25 @@ class SubscriptionService(
      * auto-download and/or auto-queue. Returns the episodes queued for download, which
      * is what the UI reports as "N new episodes".
      */
-    suspend fun refreshAndAutoDownload(): List<String> {
-        val results = refresher.refreshAllSubscriptions()
+    suspend fun refreshAndAutoDownload(): List<String> =
+        applyNewEpisodeRules(refresher.refreshAllSubscriptions())
+
+    /**
+     * Refreshes one show and applies the same rules.
+     *
+     * An episode is only "new" to the refresh that first stores it, so every refresh has
+     * to come through here: one that stored episodes without consulting the rules would
+     * use up their newness, and they would never be queued, downloaded or announced.
+     *
+     * Returns the failure message, or null on success.
+     */
+    suspend fun refreshFeed(feedUrl: String): String? {
+        val result = refresher.fetchFeed(feedUrl)
+        applyNewEpisodeRules(listOf(result))
+        return result.error
+    }
+
+    private suspend fun applyNewEpisodeRules(results: List<RefreshResult>): List<String> {
         val byPodcast = repo.listSubscriptions().associateBy { it.podcastId }
         val queued = mutableListOf<String>()
 
@@ -129,11 +146,12 @@ class SubscriptionService(
 
             // Announced before the auto rules are consulted: wanting to be told is
             // independent of wanting the episode queued or downloaded.
-            if (subscription.notifyOnNew && ordered.isNotEmpty()) {
+            if (subscription.notifyOnNew && !result.initial && ordered.isNotEmpty()) {
                 newEpisodes.onNewEpisodes(subscription, ordered)
             }
 
-            val autoQueue = subscription.autoQueue ?: false
+            // A show's whole back catalogue arriving at once is not a set of new episodes.
+            val autoQueue = (subscription.autoQueue ?: false) && !result.initial
             if (!subscription.autoDownload && !autoQueue) continue
 
             if (subscription.autoDownload) {

@@ -203,4 +203,10 @@ class ParseFeedTest {
         assertFailsWith<IllegalArgumentException> { parse("<rss><channel>oops</channel></rss>") }
         assertFailsWith<IllegalArgumentException> { parse("<rss></rss>") }
     }
+
+    @Test
+    fun anImpossibleCharacterReferenceDoesNotFailTheFeed() {
+        assertEquals("a &#99999999; b", decodeEntities("a &#99999999; b"))
+        assertEquals("a &#xFFFFFFFFFFFFFFFFFF; b", decodeEntities("a &#xFFFFFFFFFFFFFFFFFF; b"))
+    }
 }

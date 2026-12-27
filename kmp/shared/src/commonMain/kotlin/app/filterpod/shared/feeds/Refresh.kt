@@ -23,6 +23,12 @@ class RefreshResult(
     val newEpisodeIds: List<String>,
     val unchanged: Boolean,
     val error: String? = null,
+    /**
+     * This fetch filled a show that held no episodes: a fresh subscribe, or a library
+     * restored from a backup. Everything in it is new to the database and nothing in it
+     * is news, so it must not be queued or announced as if just published.
+     */
+    val initial: Boolean = false,
 )
 
 /** The refresh operations the subscription service drives; a seam for tests. */
@@ -61,7 +67,10 @@ class FeedRefresher(
                  * empty: every refresh answers "nothing changed" about episodes we
                  * never had. Seen in the field as two shows with no episodes at all.
                  */
-                if (repo.listEpisodeIds(podcastId).isEmpty()) {
+                if (repo.countEpisodes(podcastId) == 0L) {
+                    // A server that answers 304 to a request carrying no validators
+                    // would otherwise have this recursing forever.
+                    if (!conditional) throw RuntimeException("HTTP 304")
                     return fetchFeed(feedUrl, conditional = false)
                 }
                 // The copy on disk is confirmed current.
@@ -91,9 +100,10 @@ class FeedRefresher(
                     lastFetchError = null,
                 ),
             )
+            val initial = repo.countEpisodes(podcastId) == 0L
             val newEpisodeIds = repo.upsertEpisodes(parsed.episodes)
 
-            return RefreshResult(podcastId, newEpisodeIds, unchanged = false)
+            return RefreshResult(podcastId, newEpisodeIds, unchanged = false, initial = initial)
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: Throwable) {

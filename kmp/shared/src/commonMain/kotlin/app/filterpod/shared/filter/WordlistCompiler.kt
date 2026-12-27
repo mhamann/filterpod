@@ -54,17 +54,30 @@ fun compileWordlist(
     val severities = profile.severities.toSet()
     val categories = profile.categories.toSet()
 
-    fun addEntry(term: String, severity: Severity, category: Category, noVariants: Boolean) {
+    fun addEntry(
+        term: String,
+        severity: Severity,
+        category: Category,
+        noVariants: Boolean,
+        /** Typed in by the user, who gets the word they asked for. */
+        userTerm: Boolean = false,
+    ) {
         if (severity !in severities || category !in categories) return
         val compiled = CompiledEntry(term, severity, category)
         if (term.contains(' ')) {
-            phrases += CompiledWordlist.Phrase(term.split(' ').map(::normalizeWord), compiled)
+            // A token that normalizes to nothing ("rock & roll", a doubled space) can
+            // never equal a spoken word, so keeping it would disable the whole phrase.
+            val words = term.split(' ').map(::normalizeWord).filter { it.isNotEmpty() }
+            if (words.isNotEmpty()) phrases += CompiledWordlist.Phrase(words, compiled)
             return
         }
+        val base = normalizeWord(term)
         for (variant in expandVariants(WordEntry(term, severity, category, noVariants))) {
             val normalized = normalizeWord(variant)
             // Never let a generated inflection shadow an ordinary English word.
-            if (normalized.isEmpty() || normalized in NEVER_FLAG) continue
+            // The guard is for inflections; a word the user blocked outright is not one.
+            if (normalized.isEmpty()) continue
+            if (normalized in NEVER_FLAG && !(userTerm && normalized == base)) continue
             exact[normalized] = compiled
         }
     }
@@ -78,8 +91,11 @@ fun compileWordlist(
         if (override.action == WordOverride.ACTION_ALLOW) {
             allowed += normalized
             exact.remove(normalized)
+            // Phrases are matched before single words and never consult `allowed`, so
+            // allowing one has to take it off the list.
+            phrases.removeAll { it.words.joinToString("") == normalized }
         } else {
-            addEntry(override.term, override.severity, override.category, noVariants = false)
+            addEntry(override.term, override.severity, override.category, noVariants = false, userTerm = true)
         }
     }
 

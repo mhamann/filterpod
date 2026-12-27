@@ -93,10 +93,10 @@ object TranscriptionCore {
         val total = connection.contentLengthLong
         val partial = File(target.path + ".part")
 
+        var written = 0L
         connection.inputStream.use { input ->
             partial.outputStream().use { output ->
                 val buffer = ByteArray(256 * 1024)
-                var written = 0L
                 var lastNotifyAt = 0L
 
                 while (true) {
@@ -114,7 +114,12 @@ object TranscriptionCore {
                 }
             }
         }
-        partial.renameTo(target)
+        // A truncated model still passes the size check above, fails to load, and is
+        // never fetched again.
+        if (total > 0 && written != total) {
+            throw IllegalStateException("speech model download stopped at $written of $total bytes")
+        }
+        if (!partial.renameTo(target)) throw IllegalStateException("could not store the speech model")
     }
 
     private fun loadContext(context: Context, model: String) {
@@ -193,46 +198,49 @@ object TranscriptionCore {
             val decodeMs = System.currentTimeMillis() - decodeStart
             log("chunk ${startSec?.toInt()}s: decoded ${pcm.size / 16000}s in ${decodeMs}ms, running asr on ${threadCount()} threads…")
 
+            // Nothing here to hear: the window is past the end of the audio. Not handed to
+            // whisper, which given zero samples re-reads whatever it was given last.
+            if (pcm.isEmpty()) return@withContext emptyList()
+
             val asrStart = System.currentTimeMillis()
             val offsetMs = ((startSec ?: 0.0) * 1000).toLong()
+            // Null is a failure, not silence. Read as "no words" it would mark audio
+            // nobody examined as clean.
             val flat = WhisperNative.transcribe(contextPtr, pcm, threadCount())
+                ?: throw IllegalStateException("speech recognition failed")
             val asrMs = System.currentTimeMillis() - asrStart
 
             log(
                 "chunk ${startSec?.toInt()}-${endSec?.toInt()}s DONE: " +
                     "decode ${decodeMs}ms, asr ${asrMs}ms, " +
-                    "${(flat?.size ?: 0) / 3} words, " +
+                    "${flat.size / 3} words, " +
                     "heap ${Runtime.getRuntime().let { (it.totalMemory() - it.freeMemory()) / 1048576 }}MB",
             )
-            if (flat != null) {
-                // Transcribed text, truncated, local logcat only — the difference
-                // between diagnosing a reported miss from the log and rebuilding the
-                // whole scenario to learn what ASR heard.
-                val text = StringBuilder()
-                var w = 0
-                while (w + 2 < flat.size && text.length < 220) {
-                    text.append(flat[w].trim()).append(' ')
-                    w += 3
-                }
-                log("chunk ${startSec?.toInt()}s text: ${text.toString().trim()}")
+            // Transcribed text, truncated, local logcat only — the difference
+            // between diagnosing a reported miss from the log and rebuilding the
+            // whole scenario to learn what ASR heard.
+            val heard = StringBuilder()
+            var w = 0
+            while (w + 2 < flat.size && heard.length < 220) {
+                heard.append(flat[w].trim()).append(' ')
+                w += 3
             }
+            log("chunk ${startSec?.toInt()}s text: ${heard.toString().trim()}")
 
             val words = ArrayList<TimedWord>()
-            if (flat != null) {
-                var i = 0
-                while (i + 2 < flat.size) {
-                    val text = flat[i].trim()
-                    if (text.isNotEmpty()) {
-                        words.add(
-                            TimedWord(
-                                word = text,
-                                startSec = (flat[i + 1].toLong() + offsetMs) / 1000.0,
-                                endSec = (flat[i + 2].toLong() + offsetMs) / 1000.0,
-                            ),
-                        )
-                    }
-                    i += 3
+            var i = 0
+            while (i + 2 < flat.size) {
+                val text = flat[i].trim()
+                if (text.isNotEmpty()) {
+                    words.add(
+                        TimedWord(
+                            word = text,
+                            startSec = (flat[i + 1].toLong() + offsetMs) / 1000.0,
+                            endSec = (flat[i + 2].toLong() + offsetMs) / 1000.0,
+                        ),
+                    )
                 }
+                i += 3
             }
             words
         } finally {

@@ -101,6 +101,8 @@ object WordMatcher {
     /** Whisper sometimes emits a self-censored token rather than the word. */
     private val CENSORED = Regex("^[a-z][-*_#@!]{2,}[a-z]?$", RegexOption.IGNORE_CASE)
 
+    private const val ATTACHED_PUNCTUATION = ".,?;:\"'()[]…"
+
     /** Strips punctuation and case; identical to matcher.ts normalizeWord. */
     fun normalizeWord(raw: String): String =
         java.text.Normalizer.normalize(raw.lowercase(), java.text.Normalizer.Form.NFKD)
@@ -161,7 +163,8 @@ object WordMatcher {
             // Checked against the raw token: normalization strips the very punctuation
             // that identifies a self-censored word ("f***" would reduce to "f").
             val raw = words[i].word.trim()
-            if (CENSORED.matches(raw)) {
+            // Whisper attaches the sentence's punctuation to the word: "f***," not "f***".
+            if (CENSORED.matches(raw.trim { it in ATTACHED_PUNCTUATION })) {
                 matches.add(
                     Match(i, words[i], raw, "strong", "profanity", "censored"),
                 )

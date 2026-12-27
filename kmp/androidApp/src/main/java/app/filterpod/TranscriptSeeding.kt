@@ -29,14 +29,17 @@ class TranscriptSeeding(private val http: Http) : PlaybackController.TranscriptS
         val transcript = fetchTranscript(http, episode.transcripts) ?: return null
 
         val compiled = compileWordlist(profile, overrides).toMatcher()
-        val fullRange = AnalyzedRange(0.0, if (durationSec > 0) durationSec else MAX_SEC)
+        // Open-ended rather than ending at the declared duration. No engine runs behind a
+        // settled episode, so coverage that stopped short of the real end — and feeds
+        // understate it by minutes — would hold playback there for good.
+        val fullRange = AnalyzedRange(0.0, MAX_SEC)
 
         transcript.words?.takeIf { it.isNotEmpty() }?.let { words ->
             val timed = words.map { TimedWord(it.word, it.startSec, it.endSec) }
             val matches = WordMatcher.matchWords(SpanMath.sortAndDedupe(timed), compiled)
             val spans = SpanMath.spansFromMatches(
                 matches, profile.padBeforeSec, profile.padAfterSec, profile.mergeGapSec,
-                durationSec.takeIf { it > 0 },
+                durationSec = null,
             )
             return PlaybackController.TranscriptSeed(
                 spans = spans.map { it.toModel() },

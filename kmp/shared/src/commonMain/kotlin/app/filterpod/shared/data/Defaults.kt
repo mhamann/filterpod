@@ -4,6 +4,7 @@ import app.filterpod.shared.model.Category
 import app.filterpod.shared.model.FilterProfile
 import app.filterpod.shared.model.Settings
 import app.filterpod.shared.model.Severity
+import app.filterpod.shared.model.WordOverride
 
 /**
  * Built-in filter profiles, ported from src/data/defaults.ts.
@@ -82,3 +83,20 @@ val DEFAULT_SETTINGS = Settings()
  */
 const val ENGINE_VERSION = "5"
 const val WORDLIST_VERSION = "1"
+
+/**
+ * The wordlist version a map is stamped with, the user's own words included.
+ *
+ * A map records the outcome of matching, not what was said, so a word blocked after an
+ * episode was analyzed is not in its map — and the map would go on claiming the episode
+ * was fully checked while that word played. With no overrides this is [WORDLIST_VERSION]
+ * unchanged, so libraries that never used the feature keep every map they have.
+ */
+fun wordlistVersionFor(overrides: List<WordOverride>): String {
+    if (overrides.isEmpty()) return WORDLIST_VERSION
+    val rules = overrides
+        .map { "${it.term}|${it.action}|${it.severity}|${it.category}" }
+        .sorted()
+        .joinToString("\n")
+    return "$WORDLIST_VERSION+${fnv1a(rules)}"
+}
