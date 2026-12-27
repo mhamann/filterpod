@@ -77,7 +77,8 @@ private val PROFILE_ORDER = listOf("family", "standard", "strong-only", "off")
 @Composable
 fun SettingsScreen(
     settings: Settings,
-    onUpdateSettings: ((Settings) -> Settings) -> Unit,
+    /** Applies at once on screen; the job completes when the change is stored. */
+    onUpdateSettings: ((Settings) -> Settings) -> kotlinx.coroutines.Job,
 ) {
     val app = FilterPodApp.instance
     val repo = app.repo
@@ -97,9 +98,13 @@ fun SettingsScreen(
     }
 
     /** Filtering rules changed; re-tune the live session for whatever is playing. */
-    fun applyToPlaying() {
+    fun applyToPlaying(stored: kotlinx.coroutines.Job? = null) {
         val podcastId = controller.state.value.episode?.podcastId ?: return
-        scope.launch { controller.applyProfileChange(podcastId) }
+        scope.launch {
+            // It reads the rules back from storage, so they have to be there first.
+            stored?.join()
+            controller.applyProfileChange(podcastId)
+        }
     }
 
     LazyColumn(Modifier.fillMaxSize()) {
@@ -117,8 +122,7 @@ fun SettingsScreen(
                             blurb = PROFILE_BLURBS[profile.id],
                             selected = settings.activeFilterProfileId == profile.id,
                             onSelect = {
-                                onUpdateSettings { it.copy(activeFilterProfileId = profile.id) }
-                                applyToPlaying()
+                                applyToPlaying(onUpdateSettings { it.copy(activeFilterProfileId = profile.id) })
                             },
                         )
                     }

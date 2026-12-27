@@ -242,7 +242,7 @@ fun PodcastDetailScreen(nav: NavState, podcastId: String) {
     }
 
     RefreshBox(onRefresh = {
-        manualError = FeedRefresh.refresh(repo, app.http, current)
+        manualError = FeedRefresh.refresh(current.feedUrl)
         podcastTick++
     }) {
         LazyColumn(Modifier.fillMaxSize(), state = listState) {
@@ -302,7 +302,9 @@ fun PodcastDetailScreen(nav: NavState, podcastId: String) {
                                     scope.launch {
                                         busy = true
                                         try {
-                                            repo.unsubscribe(podcastId)
+                                            // Through the service: it deletes the
+                                            // downloaded files, not just their rows.
+                                            app.subscriptions.unsubscribeFromFeed(podcastId)
                                         } finally {
                                             busy = false
                                         }
@@ -320,7 +322,8 @@ fun PodcastDetailScreen(nav: NavState, podcastId: String) {
                                         busy = true
                                         try {
                                             repo.subscribe(podcastId, now = System.currentTimeMillis())
-                                            FeedRefresh.refresh(repo, app.http, current)
+                                            manualError = FeedRefresh.refresh(current.feedUrl)
+                                            app.backUpLibrary()
                                             podcastTick++
                                         } finally {
                                             busy = false

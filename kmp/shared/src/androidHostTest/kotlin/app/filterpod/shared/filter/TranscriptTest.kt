@@ -184,4 +184,33 @@ class TranscriptTest {
         assertNull(transcript.words)
         assertEquals("Fallback", transcript.cues.single().text)
     }
+
+    @Test
+    fun sentenceLevelJsonIsCuesNotWords() = runTest {
+        // Each segment is a sentence. Treated as one "word" it matches nothing, and the
+        // episode would be declared clean.
+        val json = """{ "segments": [
+            { "startTime": 1.0, "endTime": 4.0, "body": "well this is a sentence" },
+            { "startTime": 4.0, "endTime": 5.0, "body": "Yes." }
+        ] }"""
+        val http = FakeHttp(mapOf("https://example.com/t.json" to json))
+
+        val transcript = assertNotNull(fetchTranscript(http, listOf(jsonRef("https://example.com/t.json"))))
+
+        assertNull(transcript.words)
+        assertEquals(
+            listOf(Cue(1.0, 4.0, "well this is a sentence"), Cue(4.0, 5.0, "Yes.")),
+            transcript.cues,
+        )
+    }
+
+    @Test
+    fun aTranslationCannotVouchForEnglishAudio() = runTest {
+        val vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHola"
+        val http = FakeHttp(mapOf("https://example.com/es.vtt" to vtt, "https://example.com/en.vtt" to vtt))
+        fun ref(url: String, language: String) = TranscriptRef(url, "text/vtt", language)
+
+        assertNull(fetchTranscript(http, listOf(ref("https://example.com/es.vtt", "es"))))
+        assertNotNull(fetchTranscript(http, listOf(ref("https://example.com/en.vtt", "en-US"))))
+    }
 }

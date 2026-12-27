@@ -45,6 +45,8 @@ export interface Feed {
 export class FeedError extends Error {}
 
 const MAX_BYTES = 24 * 1024 * 1024;
+/** A feed announces itself in its first lines; past this, whatever it is, it is not one. */
+const MAX_PREAMBLE = 64 * 1024;
 const USER_AGENT = "FilterPodShare/1.0 (+https://github.com/mhamann/filterpod)";
 
 /**
@@ -89,23 +91,29 @@ export class FeedScanner {
   private show: Show | null = null;
   private items: Item[] = [];
   private sawXml = false;
+  /** How much of the buffer is known to hold no tag being looked for. */
+  private searched = 0;
 
   constructor(private feedUrl: string) {}
 
   /** Appends text; true once there is no reason to read further. */
   push(text: string, opts: { maxItems: number; done?: (item: Item) => boolean }): boolean {
     this.buffer += text;
-    if (!this.sawXml && /<(rss|channel)[\s>]/i.test(this.buffer)) this.sawXml = true;
+    if (!this.sawXml) {
+      if (/<(rss|channel)[\s>]/i.test(this.buffer)) this.sawXml = true;
+      // The URL in a link is anyone's to choose. Stop here rather than read a video.
+      else if (this.buffer.length > MAX_PREAMBLE) return true;
+    }
 
     if (!this.show) {
-      const start = this.buffer.search(/<item[\s>]/i);
+      const start = this.find(/<item[\s>]/gi);
       if (start < 0) return false;
       this.show = parseShow(this.buffer.slice(0, start), this.feedUrl);
       this.buffer = this.buffer.slice(start);
     }
 
     while (true) {
-      const end = this.buffer.search(/<\/item\s*>/i);
+      const end = this.find(/<\/item\s*>/gi);
       if (end < 0) return false;
       const close = this.buffer.indexOf(">", end) + 1;
       const item = parseItem(this.buffer.slice(0, close));
@@ -116,6 +124,18 @@ export class FeedScanner {
       this.items.push(item);
       if (opts.done?.(item) || this.items.length >= opts.maxItems) return true;
     }
+  }
+
+  /**
+   * Index of the next match, picking up where the last miss on this buffer left off.
+   * Starting over on every chunk makes one long item cost the square of its length.
+   */
+  private find(re: RegExp): number {
+    re.lastIndex = this.searched;
+    const at = re.exec(this.buffer)?.index ?? -1;
+    // Back off a little: the tag may be split across this chunk and the next.
+    this.searched = at < 0 ? Math.max(this.searched, this.buffer.length - 64) : 0;
+    return at;
   }
 
   finish(): Feed {

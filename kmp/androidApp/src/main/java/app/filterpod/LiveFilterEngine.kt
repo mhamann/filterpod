@@ -51,6 +51,8 @@ class LiveFilterEngine(
     data class Snapshot(
         val episodeId: String,
         val profileId: String,
+        /** The rules these spans were matched under; stamped on whatever is stored. */
+        val wordlistVersion: String,
         val spans: List<EngineSpan>,
         /** Playable coverage: analyzed plus abandoned, for the frontier. */
         val ranges: List<Range>,
@@ -90,6 +92,7 @@ class LiveFilterEngine(
         @Volatile var positionSec: Double = config.startAtSec
         @Volatile var durationSec: Double = config.durationSec
         @Volatile var stopped = false
+        @Volatile var modelReady = false
         val attempts = HashMap<Long, Int>()
         var chunk: Deferred<List<TimedWord>>? = null
         var chunkWindow: Range? = null
@@ -105,8 +108,9 @@ class LiveFilterEngine(
 
     /**
      * Starts (or adopts) a session. Mirrors startLiveFilter's never-tear-down rule:
-     * restarting the same episode+profile+model only retargets, because a restart
-     * throws away the chunk in flight and a double play press must not livelock.
+     * restarting the same work only retargets, because a restart throws away the chunk
+     * in flight and a double play press must not livelock. Different words to listen
+     * for, or a different copy of the audio, is different work.
      */
     fun start(config: Config) {
         val current = session
@@ -114,7 +118,9 @@ class LiveFilterEngine(
             current != null && !current.stopped &&
             current.config.episodeId == config.episodeId &&
             current.config.profileId == config.profileId &&
-            current.config.model == config.model
+            current.config.model == config.model &&
+            current.config.wordlistVersion == config.wordlistVersion &&
+            current.config.cacheKey == config.cacheKey
         ) {
             retarget(config.startAtSec)
             emit(current)
@@ -138,10 +144,6 @@ class LiveFilterEngine(
 
         next.pumpJob = scope.launch {
             try {
-                TranscriptionCore.ensureModel(appContext, config.model) { fraction ->
-                    listener.onModelProgress(fraction)
-                }
-                listener.onModelProgress(1.0)
                 pump(next)
             } catch (error: Throwable) {
                 if (next.stopped) return@launch
@@ -222,7 +224,38 @@ class LiveFilterEngine(
         while (this.session === session && !session.stopped && !reachedEnd(session)) {
             val lead = SpanMath.analyzedUntil(session.ranges, session.positionSec) - session.positionSec
             if (lead >= TARGET_LEAD_SEC) break
+            if (!ensureModel(session)) {
+                delay(MODEL_RETRY_MS)
+                continue
+            }
             transcribeNextChunk(session)
+        }
+    }
+
+    /**
+     * Has the speech model ready, or reports why not.
+     *
+     * Kept apart from the chunk's own attempts on purpose. A chunk that fails repeatedly
+     * is given up on and plays unfiltered, so that one bad stretch cannot wall in the
+     * listener. A missing model is not a bad stretch: counted that way, pressing play
+     * offline before the model was ever fetched gave up on chunk after chunk and played
+     * the whole episode with nothing cut. Playback waits for the model instead.
+     */
+    private suspend fun ensureModel(session: Session): Boolean {
+        if (session.modelReady) return true
+        return try {
+            TranscriptionCore.ensureModel(appContext, session.config.model) { fraction ->
+                listener.onModelProgress(fraction)
+            }
+            listener.onModelProgress(1.0)
+            session.modelReady = true
+            true
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            listener.onModelProgress(1.0)
+            listener.onError("Could not get the speech model: ${error.message ?: "download failed"}")
+            false
         }
     }
 
@@ -330,6 +363,7 @@ class LiveFilterEngine(
     private fun toSnapshot(session: Session): Snapshot = Snapshot(
         episodeId = session.config.episodeId,
         profileId = session.config.profileId,
+        wordlistVersion = session.config.wordlistVersion,
         spans = session.spans,
         ranges = session.ranges,
         persistableRanges = SpanMath.subtractRanges(session.ranges, session.abandoned),
@@ -444,5 +478,7 @@ class LiveFilterEngine(
         const val MAX_CHUNK_ATTEMPTS = 3
         const val RETRY_BACKOFF_MS = 2_000L
         const val CHUNK_TIMEOUT_MS = 90_000L
+        /** Between attempts to fetch a missing speech model, while playback waits. */
+        const val MODEL_RETRY_MS = 10_000L
     }
 }

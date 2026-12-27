@@ -10,6 +10,7 @@ import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -69,6 +70,9 @@ class PlaybackService : MediaSessionService() {
             engineScope,
             object : LiveFilterEngine.Listener {
                 override fun onUpdate(session: LiveFilterEngine.Snapshot) = onMain {
+                    // Posted from the engine's thread, so it can land after the episode it
+                    // describes has been replaced.
+                    if (session.episodeId != currentEpisodeId) return@onMain
                     // Straight into the skip loop — no bridge, no WebView, no waiting.
                     spans = session.spans
                         .filter { it.endSec > it.startSec }
@@ -88,11 +92,13 @@ class PlaybackService : MediaSessionService() {
                     listener?.onFilterUpdate(session)
                 }
 
-                override fun onModelProgress(fraction: Double) {
+                // Main thread, like onUpdate: the controller's state is read-modify-write
+                // and everything else that touches it is there.
+                override fun onModelProgress(fraction: Double) = onMain {
                     listener?.onFilterModelProgress(fraction)
                 }
 
-                override fun onError(message: String) {
+                override fun onError(message: String) = onMain {
                     listener?.onFilterError(message)
                 }
             },
@@ -110,6 +116,9 @@ class PlaybackService : MediaSessionService() {
      * the one that can resume — always fires first.
      */
     private var analyzed: List<LongRange> = emptyList()
+
+    /** Which copy of which audio [spans] and [analyzed] describe; see [load]. */
+    private var loadedAudio: String? = null
 
     /** Which episode is loaded, so position can be journaled against it. */
     var currentEpisodeId: String? = null
@@ -404,15 +413,9 @@ class PlaybackService : MediaSessionService() {
     /** The native backstop: never play past the end of analyzed coverage. */
     private fun holdAtFrontier(exo: ExoPlayer) {
         if (!exo.isPlaying) return
-        /*
-         * Empty coverage means two different things depending on who is driving.
-         * Under the web driver, ranges arrive only after analysis starts and the web
-         * layer gates playback on the lead-in itself — an empty list here is "not my
-         * session to guard". Under the native engine there is no such gate: playback
-         * can start the instant load() returns, so an engine session with no coverage
-         * yet IS the frontier, at wherever the playhead sits.
-         */
-        if (analyzed.isEmpty() && !engine.isActive()) return
+        // No coverage yet is the frontier, at wherever the playhead sits — whether or not
+        // an engine session exists. Filtering switched off is not this case: it arrives
+        // as coverage of the whole timeline.
         val position = exo.currentPosition
         val frontierMs = analyzed.firstOrNull { position in it }?.last
             ?: position // outside all coverage: the frontier is here, pause now
@@ -506,6 +509,30 @@ class PlaybackService : MediaSessionService() {
         if (episodeId != currentEpisodeId) engine.stop()
         currentEpisodeId = episodeId
 
+        /*
+         * Spans and coverage belong to the audio they were timed against. Left in place
+         * they would let the new audio play on the strength of the old one's analysis,
+         * and cut it wherever the old one had something to cut.
+         *
+         * If something was playing, setMediaItem below would carry straight on into the
+         * new audio, so it is held here rather than on the first tick, by which time a
+         * fragment has been heard. Coverage arriving releases it, or play() does.
+         */
+        val audio = cacheKey ?: url
+        if (audio != loadedAudio) {
+            loadedAudio = audio
+            engine.stop()
+            spans = emptyList()
+            analyzed = emptyList()
+            // Already held counts as playing: the wait, and the locks that go with it,
+            // carry over to the new audio.
+            if (exo.playWhenReady || frontierHeld) {
+                frontierHeld = true
+                updateCatchupProtection(true)
+                exo.pause()
+            }
+        }
+
         // The URI and whether it actually resolves. "Source error" from ExoPlayer says
         // nothing about which of those two failed.
         val localPath = url.removePrefix("file://")
@@ -549,10 +576,24 @@ class PlaybackService : MediaSessionService() {
         player?.let { maybeReleaseFrontierHold(it) }
     }
 
+    /**
+     * Whether playback failed because the server refused the URL, as opposed to not being
+     * reachable. Main thread.
+     */
+    fun failedOnHttpStatus(): Boolean =
+        player?.playerError?.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
+
     fun play() = onMain {
         val exo = player ?: return@onMain
         applyResumeRewind(exo)
         exo.play()
+        // Playing on covered ground is no longer a hold, however play() came to be called.
+        val position = exo.currentPosition
+        val frontierMs = analyzed.firstOrNull { position in it }?.last ?: position
+        if (frontierHeld && frontierMs - position > FRONTIER_MARGIN_MS) {
+            frontierHeld = false
+            updateCatchupProtection(false)
+        }
     }
 
     fun pause() = onMain {

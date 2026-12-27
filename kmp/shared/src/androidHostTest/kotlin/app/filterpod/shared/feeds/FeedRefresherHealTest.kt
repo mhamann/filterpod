@@ -90,4 +90,38 @@ class FeedRefresherHealTest {
         assertTrue(second.unchanged)
         assertEquals(2, calls, "no unconditional retry when episodes exist")
     }
+
+    @Test
+    fun aServerThatOnlyEverSays304IsAnErrorNotALoop() = runTest {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        FilterPodDb.Schema.create(driver)
+        val repo = Repo(FilterPodDb(driver), Dispatchers.Unconfined)
+        var calls = 0
+        val http = object : Http {
+            override suspend fun get(url: String, headers: Map<String, String>): HttpResponse {
+                check(++calls < 10) { "still refetching" }
+                return HttpResponse(304, emptyMap(), ByteArray(0))
+            }
+        }
+
+        val result = FeedRefresher(http, repo, XmlFeedReader()) { 1_000L }
+            .fetchFeed("https://example.com/feed.xml")
+
+        assertEquals("HTTP 304", result.error)
+        assertEquals(2, calls)
+    }
+
+    @Test
+    fun onlyTheFetchThatFillsAnEmptyShowIsInitial() = runTest {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        FilterPodDb.Schema.create(driver)
+        val repo = Repo(FilterPodDb(driver), Dispatchers.Unconfined)
+        val http = object : Http {
+            override suspend fun get(url: String, headers: Map<String, String>) =
+                HttpResponse(200, emptyMap(), feedXml.encodeToByteArray())
+        }
+        val refresher = FeedRefresher(http, repo, XmlFeedReader()) { 1_000L }
+        assertTrue(refresher.fetchFeed("https://example.com/feed.xml").initial)
+        assertFalse(refresher.fetchFeed("https://example.com/feed.xml").initial)
+    }
 }

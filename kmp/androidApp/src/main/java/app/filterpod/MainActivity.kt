@@ -32,4 +32,9 @@ class MainActivity : ComponentActivity() {
         // long since have been stopped by the OS; reconcile before the user taps play.
         FilterPodApp.instance.controller.ensureSessionAlive()
     }
+
+    override fun onStop() {
+        super.onStop()
+        FilterPodApp.instance.backUpLibrary()
+    }
 }

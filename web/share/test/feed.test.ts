@@ -91,6 +91,20 @@ describe("FeedScanner", () => {
     expect(scanner.finish().items).toHaveLength(1);
   });
 
+  it("gives up early on something that is not a feed", () => {
+    const scanner = new FeedScanner("https://example.com/video.mp4");
+    let chunks = 0;
+    while (!scanner.push("x".repeat(16 * 1024), { maxItems: 5 })) expect(++chunks).toBeLessThan(20);
+    expect(() => scanner.finish()).toThrow("not a podcast feed");
+  });
+
+  it("reads an item spread over many chunks in reasonable time", () => {
+    const notes = "words ".repeat(1_000_000);
+    const xml = `<rss><channel><title>T</title><item><guid>g</guid><description>${notes}</description><enclosure url="https://x/a.mp3"/></item></channel></rss>`;
+    const { items } = scan(xml, 4096).feed;
+    expect(items.map((i) => i.guid)).toEqual(["g"]);
+  });
+
   it("refuses things that are not feeds", () => {
     const scanner = new FeedScanner("https://example.com/");
     scanner.push("<!doctype html><html><body>hi</body></html>", { maxItems: 5 });

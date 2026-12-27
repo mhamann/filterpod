@@ -18,10 +18,12 @@ fun timecode(seconds: Double): String {
 /** Compact duration for list rows: `1h 12m`, `48m`, `40s`. */
 fun durationLabel(seconds: Int?): String {
     if (seconds == null || seconds <= 0) return "--"
-    val h = seconds / 3600
-    val m = Math.round((seconds % 3600) / 60.0).toInt()
-    if (h > 0) return if (m > 0) "${h}h ${m}m" else "${h}h"
     if (seconds < 60) return "${seconds}s"
+    // Rounded before splitting, or 59m 40s reads "60m" and 1h 59m 40s "1h 60m".
+    val minutes = Math.round(seconds / 60.0).toInt()
+    val h = minutes / 60
+    val m = minutes % 60
+    if (h > 0) return if (m > 0) "${h}h ${m}m" else "${h}h"
     return "${m}m"
 }
 

@@ -85,7 +85,7 @@ The data layer, feed parser, wordlist compiler, transcript parser and importer a
 on the host JVM:
 
 ```bash
-cd kmp && ./gradlew :shared:testDebugUnitTest
+cd kmp && ./gradlew :shared:testAndroidHostTest :androidApp:testDebugUnitTest
 ```
 
 whisper.cpp is vendored rather than pulled from a package repository — there is no

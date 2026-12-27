@@ -161,16 +161,19 @@ private val NAMED_ENTITY = Regex("&([a-z]+);", RegexOption.IGNORE_CASE)
  */
 fun decodeEntities(raw: String): String {
     var out = raw.replace("&amp;", "&")
-    out = HEX_ENTITY.replace(out) { fromCodePoint(it.groupValues[1].toLongOrNull(16)) }
-    out = DEC_ENTITY.replace(out) { fromCodePoint(it.groupValues[1].toLongOrNull()) }
+    out = HEX_ENTITY.replace(out) { fromCodePoint(it.groupValues[1].toLongOrNull(16)) ?: it.value }
+    out = DEC_ENTITY.replace(out) { fromCodePoint(it.groupValues[1].toLongOrNull()) ?: it.value }
     return NAMED_ENTITY.replace(out) { match ->
         NAMED_ENTITIES[match.groupValues[1].lowercase()] ?: match.value
     }
 }
 
-/** String.fromCodePoint, surrogate pairs and the out-of-range throw included. */
-private fun fromCodePoint(codePoint: Long?): String {
-    require(codePoint != null && codePoint in 0..0x10FFFF) { "Invalid code point $codePoint" }
+/**
+ * String.fromCodePoint, surrogate pairs included. Null when there is no such character:
+ * one mistyped reference in one episode's notes must not fail the whole feed.
+ */
+private fun fromCodePoint(codePoint: Long?): String? {
+    if (codePoint == null || codePoint !in 0..0x10FFFF) return null
     val cp = codePoint.toInt()
     if (cp < 0x10000) return cp.toChar().toString()
     val offset = cp - 0x10000
@@ -290,7 +293,7 @@ fun parseFeed(xml: String, feedUrl: String, reader: FeedXmlReader, nowMillis: Lo
 
     val id = podcastIdFor(feedUrl)
 
-    val artworkUrl = attr(channel.node("itunes:image"), "href")
+    val artworkUrl = attr(channel.node("itunes:image"), "href")?.takeIf { it.isNotEmpty() }
         ?: text(prop(channel.node("image"), "url"))
 
     val categories = asArray(channel.node("itunes:category"))

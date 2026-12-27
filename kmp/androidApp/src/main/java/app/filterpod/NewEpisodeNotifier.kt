@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import app.filterpod.shared.model.Episode
 import app.filterpod.shared.model.Subscription
 
@@ -37,8 +38,14 @@ class NewEpisodeNotifier(private val context: Context) {
     }
 
     fun canNotify(): Boolean =
-        context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
-            PackageManager.PERMISSION_GRANTED
+        // The permission arrived in Android 13; before that asking about it answers
+        // "denied" and notifications are simply allowed unless switched off.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            manager.areNotificationsEnabled()
+        }
 
     fun notifyNewEpisodes(subscription: Subscription, episodes: List<Episode>, showTitle: String) {
         if (!canNotify() || episodes.isEmpty()) return

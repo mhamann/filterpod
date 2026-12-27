@@ -37,6 +37,12 @@ data class LibraryBackup(
     val settings: List<SettingsRow> = emptyList(),
     val filterProfiles: List<FilterProfile> = emptyList(),
     val wordOverrides: List<WordOverride> = emptyList(),
+    /**
+     * Whether `notifyOnNew` in these subscriptions was somebody's choice. The Capacitor
+     * app wrote `true` for every show without having the feature; its backups lack this
+     * field, which is how the two are told apart.
+     */
+    val notifyIsOptIn: Boolean = false,
 ) {
     /** The TS row carries a Dexie primary key the Settings model does not. */
     @Serializable
@@ -57,6 +63,20 @@ data class LibraryBackup(
             completionThresholdSec, autoDownloadOnWifiOnly, maxStorageBytes,
             whisperModel, theme,
         )
+
+        companion object {
+            fun of(s: Settings) = SettingsRow(
+                activeFilterProfileId = s.activeFilterProfileId,
+                playbackRate = s.playbackRate,
+                skipForwardSec = s.skipForwardSec,
+                skipBackSec = s.skipBackSec,
+                completionThresholdSec = s.completionThresholdSec,
+                autoDownloadOnWifiOnly = s.autoDownloadOnWifiOnly,
+                maxStorageBytes = s.maxStorageBytes,
+                whisperModel = s.whisperModel,
+                theme = s.theme,
+            )
+        }
     }
 }
 
@@ -65,6 +85,50 @@ data class ImportResult(
     val progress: Int,
     val queue: Int,
 )
+
+/**
+ * Writes what [BackupImporter] reads: everything that cannot be rebuilt from feeds.
+ *
+ * This is the file Android's backup rules include, and the only one — if it is not kept
+ * current, a new phone restores whatever the library looked like the last time it was.
+ */
+class BackupExporter(private val repo: Repo) {
+
+    private val json = Json { encodeDefaults = true }
+
+    /**
+     * The current library as backup JSON, or null before the first-launch import has
+     * run: until then the file on disk is the thing being restored *from*, and writing
+     * an empty library over it would destroy it.
+     */
+    suspend fun export(now: Long): String? {
+        if (repo.getKv(Repo.KEY_IMPORTED_AT) == null) return null
+        val subscriptions = repo.listSubscriptions()
+        val progress = repo.listProgress()
+        val queue = repo.listQueue()
+        // Shows only looked at in Discover are left out; ones with history are not.
+        val wanted = subscriptions.map { it.podcastId }.toMutableSet()
+        for (id in progress.map { it.episodeId } + queue.map { it.episodeId }) {
+            wanted += podcastIdOfEpisode(id)
+        }
+        val settings = repo.getSettings()
+        return json.encodeToString(
+            LibraryBackup.serializer(),
+            LibraryBackup(
+                version = 1,
+                savedAt = now,
+                podcasts = repo.listPodcasts().filter { it.id in wanted },
+                subscriptions = subscriptions,
+                progress = progress,
+                queue = queue,
+                settings = listOf(LibraryBackup.SettingsRow.of(settings)),
+                filterProfiles = repo.listFilterProfiles(),
+                wordOverrides = repo.listWordOverrides(),
+                notifyIsOptIn = true,
+            ),
+        )
+    }
+}
 
 class BackupImporter(private val repo: Repo) {
 
@@ -99,7 +163,9 @@ class BackupImporter(private val repo: Repo) {
 
         for (subscription in backup.subscriptions) {
             if (repo.getSubscription(subscription.podcastId) == null) {
-                repo.putSubscription(subscription)
+                repo.putSubscription(
+                    if (backup.notifyIsOptIn) subscription else subscription.copy(notifyOnNew = false),
+                )
                 subscriptions++
             }
         }

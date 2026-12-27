@@ -187,4 +187,40 @@ class RepoTest {
         // Another show's episodes stay out of it.
         assertTrue(repo.searchEpisodes("p_2", "kingdom").isEmpty())
     }
+
+    @Test
+    fun reorderingKeepsEpisodesQueuedInTheMeantime() = runTest {
+        val repo = repo()
+        for (id in listOf("a", "b", "c")) repo.enqueueEpisode(id, now = 0)
+        repo.reorderQueue(listOf("b", "a")) // "c" arrived mid-drag
+        assertEquals(listOf("b" to 0, "a" to 1, "c" to 2), repo.listQueue().map { it.episodeId to it.position })
+    }
+
+    @Test
+    fun followingAShowDoesNotTurnOnDownloads() = runTest {
+        val repo = repo()
+        repo.subscribe("p1", now = 0)
+        assertEquals(false, repo.getSubscription("p1")!!.autoDownload)
+    }
+
+    @Test
+    fun theUsersOwnWordsArePartOfAMapsValidity() = runTest {
+        val repo = repo()
+        val block = app.filterpod.shared.model.WordOverride("frak", "block", createdAt = 1)
+        val before = app.filterpod.shared.data.wordlistVersionFor(emptyList())
+        val after = app.filterpod.shared.data.wordlistVersionFor(listOf(block))
+        // Untouched libraries keep their maps.
+        assertEquals(app.filterpod.shared.data.WORDLIST_VERSION, before)
+        assertEquals(after, app.filterpod.shared.data.wordlistVersionFor(listOf(block.copy(createdAt = 2))))
+
+        repo.putFilterMap(
+            app.filterpod.shared.model.FilterMap(
+                episodeId = "e1", status = app.filterpod.shared.model.FilterMapStatus.READY,
+                engineVersion = app.filterpod.shared.data.ENGINE_VERSION, wordlistVersion = before,
+                profileId = "family", createdAt = 0,
+            ),
+        )
+        kotlin.test.assertNotNull(repo.getValidFilterMap("e1", "family", before))
+        kotlin.test.assertNull(repo.getValidFilterMap("e1", "family", after))
+    }
 }

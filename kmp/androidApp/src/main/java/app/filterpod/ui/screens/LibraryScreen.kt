@@ -173,7 +173,7 @@ fun LibraryScreen(nav: NavState) {
 
     val reorderEnabled = trimmed.isEmpty() && localOrder.size >= 2
 
-    RefreshBox(onRefresh = { FeedRefresh.refreshAll(repo, app.http) }) {
+    RefreshBox(onRefresh = { FeedRefresh.refreshAll() }) {
         LazyVerticalGrid(
             columns = GridCells.Fixed(3),
             state = gridState,

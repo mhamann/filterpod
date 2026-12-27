@@ -136,4 +136,50 @@ class BackupImportTest {
         assertNull(BackupImporter(repo).importAtFirstLaunch("not json {", now = 1))
         assertNull(BackupImporter(repo).importAtFirstLaunch(null, now = 1))
     }
+
+    @Test
+    fun anExportedLibraryRestoresOntoAnEmptyPhone() = runTest {
+        val old = repo()
+        assertEquals(null, BackupExporter(old).export(1), "must not overwrite a backup not yet imported")
+        old.initialize()
+        BackupImporter(old).importAtFirstLaunch(null, now = 1)
+        val show = podcastIdFor("https://example.com/feed")
+        val episode = episodeIdFor(show, "g1")
+        old.upsertPodcast(app.filterpod.shared.model.Podcast(show, "https://example.com/feed", "Show"))
+        old.upsertPodcast(app.filterpod.shared.model.Podcast("p_browsed", "https://example.com/other", "Looked at"))
+        old.subscribe(
+            show,
+            app.filterpod.shared.model.Subscription(show, subscribedAt = 5, notifyOnNew = true),
+            now = 5,
+        )
+        old.saveProgress(episode, 42.0, 100.0, 10, now = 9)
+        old.enqueueEpisode(episode, now = 9)
+        old.updateSettings { it.copy(skipBackSec = 10) }
+
+        val fresh = repo()
+        fresh.initialize()
+        BackupImporter(fresh).importAtFirstLaunch(BackupExporter(old).export(10), now = 11)
+
+        assertEquals(listOf(show), fresh.listPodcasts().map { it.id })
+        // A real opt-in survives; only the Capacitor app's blanket `true` is dropped.
+        assertEquals(true, fresh.getSubscription(show)!!.notifyOnNew)
+        assertEquals(42.0, fresh.getProgress(episode)!!.positionSec)
+        assertEquals(listOf(episode), fresh.listQueue().map { it.episodeId })
+        assertEquals(10, fresh.getSettings().skipBackSec)
+    }
+
+    @Test
+    fun theOldAppsBlanketNotifyFlagIsNotAnOptIn() = runTest {
+        val repo = repo()
+        val importer = BackupImporter(repo)
+        importer.apply(
+            LibraryBackup(
+                version = 1, savedAt = 0,
+                subscriptions = listOf(
+                    app.filterpod.shared.model.Subscription("p1", subscribedAt = 0, notifyOnNew = true),
+                ),
+            ),
+        )
+        assertEquals(false, repo.getSubscription("p1")!!.notifyOnNew)
+    }
 }

@@ -76,9 +76,12 @@ fun AppRoot() {
     // Loaded fire-and-forget: screens tolerate the defaults for a frame.
     var settings by remember { mutableStateOf(Settings()) }
     LaunchedEffect(Unit) { settings = repo.getSettings() }
-    val updateSettings: ((Settings) -> Settings) -> Unit = { transform ->
+    val updateSettings: ((Settings) -> Settings) -> kotlinx.coroutines.Job = { transform ->
         settings = transform(settings)
-        scope.launch { repo.updateSettings(transform) }
+        scope.launch {
+            repo.updateSettings(transform)
+            controller.applyPlaybackSettings(repo.getSettings())
+        }
     }
 
     val nav = rememberNavState()

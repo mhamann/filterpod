@@ -126,7 +126,8 @@ fun DiscoverScreen(nav: NavState, initialTerm: String, discovery: Discovery) {
             try {
                 repo.upsertPodcast(podcast)
                 repo.subscribe(podcast.id, now = System.currentTimeMillis())
-                FeedRefresh.refresh(repo, app.http, podcast)
+                FeedRefresh.refresh(podcast.feedUrl)
+                app.backUpLibrary()
                 nav.push(Screen.PodcastDetail(podcast.id))
             } catch (t: Throwable) {
                 error = t.message ?: "Could not add this show"
@@ -143,7 +144,7 @@ fun DiscoverScreen(nav: NavState, initialTerm: String, discovery: Discovery) {
             error = null
             try {
                 repo.upsertPodcast(podcast)
-                FeedRefresh.refresh(repo, app.http, podcast)
+                FeedRefresh.refresh(podcast.feedUrl)
                 nav.push(Screen.PodcastDetail(podcast.id))
             } catch (t: Throwable) {
                 error = t.message ?: "Could not open this show"
@@ -154,8 +155,21 @@ fun DiscoverScreen(nav: NavState, initialTerm: String, discovery: Discovery) {
     }
 
     fun addRawFeed(feedUrl: String) {
-        val host = runCatching { java.net.URI(feedUrl).host }.getOrNull() ?: feedUrl
-        addPodcast(Podcast(id = podcastIdFor(feedUrl), feedUrl = feedUrl, title = host))
+        scope.launch {
+            busy = true
+            error = null
+            try {
+                // Fetched before anything is stored: a typed address is as likely to be
+                // a web page or a typo as a feed, and those are not shows to follow.
+                nav.push(Screen.PodcastDetail(app.subscriptions.subscribeToFeed(feedUrl).podcastId))
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (t: Throwable) {
+                error = t.message ?: "Could not add this feed"
+            } finally {
+                busy = false
+            }
+        }
     }
 
     // Charts, shown while the search box is empty; session-cached inside Discovery.

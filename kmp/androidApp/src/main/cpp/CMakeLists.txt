@@ -49,8 +49,9 @@ target_link_libraries(filterpod_whisper
 
 target_compile_options(filterpod_whisper PRIVATE -O3 -ffast-math)
 
-# Align LOAD segments to 16 KB. NDK r28 does this by default; r27 (used here) does not,
-# and without it the loader reports "LOAD segment not aligned" on 16 KB-page devices.
+# Align LOAD segments to 16 KB. NDK r28 (used here) does this by default; r27 did not,
+# and the loader then reports "LOAD segment not aligned" on 16 KB-page devices. Kept
+# explicit so building with an older NDK cannot quietly undo it.
 target_link_options(filterpod_whisper PRIVATE
     "-Wl,-z,max-page-size=16384"
     "-Wl,-z,common-page-size=16384")

@@ -4,7 +4,7 @@ import android.content.Context
 import android.content.Intent
 import app.filterpod.shared.data.ENGINE_VERSION
 import app.filterpod.shared.data.Repo
-import app.filterpod.shared.data.WORDLIST_VERSION
+import app.filterpod.shared.data.wordlistVersionFor
 import app.filterpod.shared.filter.compileWordlist
 import app.filterpod.shared.model.AnalyzedRange
 import app.filterpod.shared.model.DownloadState
@@ -13,12 +13,14 @@ import app.filterpod.shared.model.FilterMap
 import app.filterpod.shared.model.FilterMapStatus
 import app.filterpod.shared.model.FilterProfile
 import app.filterpod.shared.model.Podcast
+import app.filterpod.shared.model.Settings
 import app.filterpod.shared.model.WordOverride
 import app.filterpod.shared.model.FilterSpan as ModelSpan
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -104,6 +106,10 @@ class PlaybackController(
     /** Edge latches for 'ended' — status is emitted on a timer, not on change. */
     private var sawActive = false
     private var endedHandled = false
+    private var errorHandled = false
+
+    /** Episode whose expired stream URL was already replaced once, so it is not retried forever. */
+    private var repinnedEpisodeId: String? = null
 
     /** Resolved when engine coverage reaches the lead-in target; see open(). */
     private var leadWaiter: CompletableDeferred<Unit>? = null
@@ -122,6 +128,10 @@ class PlaybackController(
             frontierHeld: Boolean,
         ) {
             val episode = _state.value.episode ?: return
+            // While an episode is being opened — a redirect chain to resolve, a transcript
+            // to fetch — the player is still on the previous one. Its position is not the
+            // new episode's, and saving it as that would lose the listener's real place.
+            if (service()?.currentEpisodeId != episode.id) return
             val positionSec = positionMs / 1000.0
             val durationSec = durationMs / 1000.0
             _state.value = _state.value.copy(
@@ -163,8 +173,15 @@ class PlaybackController(
                 endedHandled = true
                 scope.launch {
                     repo.saveProgress(episode.id, durationSec, durationSec, completionThresholdSec, now)
-                    advanceQueue(episode.id)
+                    // With nothing queued, finishing means stopping, not playing the outro.
+                    if (!advanceQueue(episode.id)) service()?.pause()
                 }
+                return
+            }
+
+            if (state == "error" && !errorHandled) {
+                errorHandled = true
+                scope.launch { recoverFromPlaybackError(episode.id, positionSec, durationSec) }
                 return
             }
 
@@ -202,16 +219,50 @@ class PlaybackController(
     suspend fun start() {
         completionThresholdSec = repo.getSettings().completionThresholdSec
         val settings = repo.getSettings()
+        applyPlaybackSettings(settings)
         service()?.let { running ->
             running.listener = listener
             running.snapshot { snap ->
                 if (snap != null) scope.launch { adoptRunning(snap) }
             }
         }
-        service()?.setSkipIncrements(settings.skipBackSec * 1000L, settings.skipForwardSec * 1000L)
+        if (_state.value.episode == null) restoreLast()
+    }
+
+    /** Settings the notification, headset buttons and progress rules hold copies of. */
+    fun applyPlaybackSettings(settings: Settings) {
+        completionThresholdSec = settings.completionThresholdSec
         PlaybackService.pendingSkipBackMs = settings.skipBackSec * 1000L
         PlaybackService.pendingSkipForwardMs = settings.skipForwardSec * 1000L
-        if (_state.value.episode == null) restoreLast()
+        service()?.setSkipIncrements(settings.skipBackSec * 1000L, settings.skipForwardSec * 1000L)
+    }
+
+    /**
+     * Turns a player that has failed into one the play button works on.
+     *
+     * A failed ExoPlayer ignores play(), and re-opening the episode it holds is a no-op
+     * while it counts as loaded — so after one dropped connection the button did nothing
+     * until the app was killed. Unloading makes the next press a full open.
+     *
+     * A server refusing the URL has its own answer. The pinned copy lives at a session
+     * URL that expires; asking for it again will fail forever, so the pin is dropped and
+     * a fresh copy resolved, once, without making the listener do it.
+     */
+    private suspend fun recoverFromPlaybackError(episodeId: String, positionSec: Double, durationSec: Double) {
+        val expired = currentPin != null && service()?.failedOnHttpStatus() == true
+        if (positionSec > 0) {
+            repo.saveProgress(
+                episodeId, positionSec, durationSec, completionThresholdSec, System.currentTimeMillis(),
+            )
+        }
+        if (_state.value.episode?.id != episodeId) return
+        _state.value = _state.value.copy(state = "error", loaded = false, catchingUp = false)
+        if (!expired) return
+        StreamPin.clear(context, episodeId)
+        if (repinnedEpisodeId == episodeId) return
+        repinnedEpisodeId = episodeId
+        android.util.Log.i("FilterPod", "stream url for $episodeId expired; resolving a new copy")
+        open(episodeId, autoPlay = true)
     }
 
     private suspend fun adoptRunning(snap: PlaybackService.Snapshot) {
@@ -264,7 +315,9 @@ class PlaybackController(
         // Re-opening the loaded episode just resumes it; a full re-open would throw
         // away the chunk in flight and reset the session.
         val current = _state.value
-        if (current.episode?.id == episodeId && current.loaded && current.state != "idle") {
+        if (current.episode?.id == episodeId && current.loaded &&
+            current.state != "idle" && current.state != "ended"
+        ) {
             if (autoPlay) play()
             return
         }
@@ -312,14 +365,20 @@ class PlaybackController(
          * already got past the intro — moving them forward again would silently skip
          * content they had not heard.
          */
-        val resumeAt = progress?.positionSec ?: 0.0
+        // A finished episode is stored at its end. Resuming there would end it again on
+        // the spot and move on to the next in the queue; playing it means from the top.
+        val finished = progress != null && progress.played && progress.durationSec > 0 &&
+            progress.positionSec >= progress.durationSec - settings.completionThresholdSec
+        val resumeAt = if (finished) 0.0 else progress?.positionSec ?: 0.0
         val introSec = (subscription?.skipIntroSec ?: 0).toDouble()
         val startAtSec = if (resumeAt <= 1.0 && introSec > 0) introSec else resumeAt
         val rate = subscription?.playbackRate ?: settings.playbackRate
-        val fileKey = download?.fileKey ?: "audio/$episodeId"
 
         sawActive = false
         endedHandled = false
+        // Until the load below clears it, the player still holds the failure that may be
+        // the reason for this open.
+        errorHandled = true
         _state.value = UiState(
             episode = episode,
             podcast = podcast,
@@ -355,6 +414,7 @@ class PlaybackController(
             repo.patchDownload(episodeId) { it.copy(state = DownloadState.FAILED, error = "file missing") }
         }
 
+        currentLocalAudio = localAudio.takeIf { hasLocalAudio }
         currentPin = if (hasLocalAudio) null
         else StreamPin.forEpisode(context, episodeId, episode.audioUrl)
         // What the spans about to be written are timed against: the file itself when
@@ -367,15 +427,22 @@ class PlaybackController(
 
         // The player is loaded before analysis begins: loading starts the service,
         // buffers audio while the lead-in transcribes, and gives the engine a home.
-        startServiceForLoad(episode, podcast, fileKey, startAtSec)
+        startServiceForLoad(episode, podcast, startAtSec)
+        errorHandled = false
+        // A service just asked for is created when this thread is next free. Everything
+        // below is addressed to it, the filter session included, and is lost without it.
+        withTimeoutOrNull(SERVICE_START_MS) { while (service() == null) delay(10) }
         service()?.listener = listener
         service()?.setRate(rate.toFloat())
         _state.value = _state.value.copy(loaded = true)
 
         startFilterSession(episode, profile, overrides, startAtSec)
 
-        if (autoPlay) play()
+        if (autoPlay) service()?.play() ?: run { PlaybackService.pendingPlay = true }
     }
+
+    /** The downloaded file the current episode plays from, when there is one. */
+    private var currentLocalAudio: java.io.File? = null
 
     /** The assembled copy the current episode is pinned to, when it is streaming. */
     private var currentPin: StreamPin.Pin? = null
@@ -386,11 +453,13 @@ class PlaybackController(
     private fun startServiceForLoad(
         episode: Episode,
         podcast: Podcast?,
-        fileKey: String,
         startAtSec: Double,
     ) {
         val pin = currentPin
-        val streamUrl = pin?.url ?: episode.audioUrl
+        // The file, when there is a file. Its spans were timed against it, and it is what
+        // makes a download playable with no network.
+        val local = currentLocalAudio
+        val streamUrl = local?.let { android.net.Uri.fromFile(it).toString() } ?: pin?.url ?: episode.audioUrl
         val cacheKey = pin?.cacheKey(episode.id)
         val request = PlaybackService.Companion.LoadRequest(
             url = streamUrl,
@@ -404,14 +473,14 @@ class PlaybackController(
         val running = service()
         if (running != null) {
             running.listener = listener
-            running.load(request.url, request.title, request.artist, request.artworkUrl, request.startAtMs, request.episodeId)
+            running.load(request.url, request.title, request.artist, request.artworkUrl, request.startAtMs, request.episodeId, request.cacheKey)
         } else {
             PlaybackService.pendingListener = listener
             PlaybackService.pendingLoad = request
             context.startForegroundService(Intent(context, PlaybackService::class.java))
         }
         // MediaCache prefetch for streams, mirroring the plugin's load path.
-        MediaCache.prefetch(context, streamUrl, cacheKey)
+        if (local == null) MediaCache.prefetch(context, streamUrl, cacheKey)
     }
 
     /**
@@ -433,15 +502,19 @@ class PlaybackController(
             // a map claiming full coverage with no spans would be believed by the next
             // profile this show is switched to.
             service()?.engine?.stop()
-            val full = listOf(AnalyzedRange(0.0, if (durationSec > 0) durationSec else Double.MAX_VALUE))
+            //
+            // Open-ended rather than to the declared duration: feeds understate it, and
+            // coverage that ends early is where playback would stop.
+            val full = listOf(AnalyzedRange(0.0, Double.MAX_VALUE))
             _state.value = _state.value.copy(
                 spans = emptyList(), analyzedRanges = full, preparing = false,
             )
-            service()?.setSpans(emptyList(), listOf(0L..(if (durationSec > 0) (durationSec * 1000).toLong() else Long.MAX_VALUE)))
+            service()?.setSpans(emptyList(), listOf(0L..Long.MAX_VALUE))
             return
         }
 
-        val stored = repo.getValidFilterMap(episode.id, profile.id)
+        val wordlistVersion = wordlistVersionFor(overrides)
+        val stored = repo.getValidFilterMap(episode.id, profile.id, wordlistVersion)
         /*
          * A map is only a head start for the copy it was timed against. When the copy
          * has changed — a new ad stitch, days later or after a network change — its
@@ -475,7 +548,7 @@ class PlaybackController(
                 seed.spans.map { it.toEngine().toServiceSpan() },
                 seed.ranges.map { (it.startSec * 1000).toLong()..(it.endSec * 1000).toLong() },
             )
-            persistCompleteSeed(episode.id, profile.id, seed)
+            persistCompleteSeed(episode.id, profile.id, wordlistVersion, seed)
             return
         }
         if (seed != null) {
@@ -486,6 +559,9 @@ class PlaybackController(
 
         val compiled = compileWordlist(profile, overrides)
         val waiter = CompletableDeferred<Unit>()
+        // Before the engine starts: its first report arrives during start(), and for an
+        // episode already analyzed it is the only one there will be.
+        leadWaiterTarget = startAtSec + LEAD_IN_SEC
         leadWaiter = waiter
 
         service()?.engine?.start(
@@ -503,7 +579,7 @@ class PlaybackController(
                 startAtSec = startAtSec,
                 durationSec = durationSec,
                 engineVersion = ENGINE_VERSION,
-                wordlistVersion = WORDLIST_VERSION,
+                wordlistVersion = wordlistVersion,
                 seedSpans = seedSpans.map { it.toEngine() },
                 seedRanges = seedRanges.map { it.toEngine() },
                 source = source,
@@ -513,7 +589,6 @@ class PlaybackController(
         // Bounded lead-in wait: normally resolved by the first covering snapshot in a
         // few seconds; a model download blows the cap and the frontier hold + catch-up
         // machinery carries the UX instead.
-        leadWaiterTarget = startAtSec + LEAD_IN_SEC
         withTimeoutOrNull(LEAD_WAIT_CAP_MS) { waiter.await() }
         leadWaiter = null
         _state.value = _state.value.copy(preparing = false, modelProgress = null)
@@ -531,17 +606,22 @@ class PlaybackController(
     private suspend fun persistFilterMap(session: LiveFilterEngine.Snapshot) {
         val identity = currentAudioIdentity
         val existing = repo.getFilterMap(session.episodeId)
+        // Reaching the end from the playhead is not the same as having heard it all:
+        // starting halfway in, or giving up on a stretch, leaves holes. READY tells the
+        // prefilter there is nothing left to do, so it has to mean that.
+        val complete = session.durationSec > 0 &&
+            SpanMath.analyzedUntil(session.persistableRanges, 0.0) >= session.durationSec - 0.5
         repo.putFilterMap(
             FilterMap(
                 episodeId = session.episodeId,
-                status = if (session.reachedEnd) FilterMapStatus.READY else FilterMapStatus.PARTIAL,
+                status = if (complete) FilterMapStatus.READY else FilterMapStatus.PARTIAL,
                 spans = session.spans.map { it.toModel() },
                 // Only honestly analyzed coverage may outlive the session; playable
                 // coverage includes abandoned stretches, which must stay per-session.
                 analyzedRanges = session.persistableRanges.map { it.toModel() },
                 source = if (existing != null && existing.source != "asr") existing.source else session.source,
                 engineVersion = ENGINE_VERSION,
-                wordlistVersion = WORDLIST_VERSION,
+                wordlistVersion = session.wordlistVersion,
                 profileId = session.profileId,
                 progress = if (session.durationSec > 0) {
                     minOf(1.0, SpanMath.analyzedSec(session.ranges) / session.durationSec)
@@ -553,7 +633,12 @@ class PlaybackController(
         )
     }
 
-    private suspend fun persistCompleteSeed(episodeId: String, profileId: String, seed: TranscriptSeed) {
+    private suspend fun persistCompleteSeed(
+        episodeId: String,
+        profileId: String,
+        wordlistVersion: String,
+        seed: TranscriptSeed,
+    ) {
         val existing = repo.getFilterMap(episodeId)
         repo.putFilterMap(
             FilterMap(
@@ -563,7 +648,7 @@ class PlaybackController(
                 analyzedRanges = seed.ranges,
                 source = seed.source,
                 engineVersion = ENGINE_VERSION,
-                wordlistVersion = WORDLIST_VERSION,
+                wordlistVersion = wordlistVersion,
                 profileId = profileId,
                 // Recorded for the same reason as an analysed map, though a publisher
                 // transcript is timed against the unstitched content rather than any
@@ -580,7 +665,8 @@ class PlaybackController(
 
     fun play() {
         val s = _state.value
-        if (s.episode != null && !s.loaded) {
+        // A player at its end ignores play(), the same as one that was never loaded.
+        if (s.episode != null && (!s.loaded || s.state == "ended")) {
             openAsync(s.episode.id, autoPlay = true)
             return
         }
@@ -671,15 +757,27 @@ class PlaybackController(
         val s = _state.value
         val episode = s.episode ?: return
         if (episode.podcastId != podcastId || !s.loaded) return
+        // The show's other settings arrive this way too; speed and the outro trim are read
+        // from the copy held here.
+        val before = activeSubscription
+        val after = repo.getSubscription(podcastId)
+        activeSubscription = after
+        if (before?.playbackRate != after?.playbackRate) {
+            val rate = after?.playbackRate ?: repo.getSettings().playbackRate
+            service()?.setRate(rate.toFloat())
+            _state.value = _state.value.copy(rate = rate)
+        }
         val profile = repo.getProfileForPodcast(podcastId)
         val overrides = repo.listWordOverrides()
         startFilterSession(episode, profile, overrides, s.positionSec)
     }
 
-    private suspend fun advanceQueue(finishedEpisodeId: String) {
+    /** Drops the finished episode and plays the next; false when there is no next. */
+    private suspend fun advanceQueue(finishedEpisodeId: String): Boolean {
         repo.removeFromQueue(finishedEpisodeId)
-        val next = repo.headOfQueue() ?: return
+        val next = repo.headOfQueue() ?: return false
         open(next, autoPlay = true)
+        return true
     }
 
     companion object {
@@ -687,5 +785,6 @@ class PlaybackController(
         /** Same lead-in the engine targets before playback starts (LEAD_IN_SEC there). */
         private const val LEAD_IN_SEC = 15.0
         private const val LEAD_WAIT_CAP_MS = 20_000L
+        private const val SERVICE_START_MS = 5_000L
     }
 }

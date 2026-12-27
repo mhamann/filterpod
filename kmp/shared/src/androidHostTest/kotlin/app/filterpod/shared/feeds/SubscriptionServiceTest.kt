@@ -128,4 +128,46 @@ class SubscriptionServiceTest {
         assertEquals(listOf("wed", "tue"), queued)
         assertTrue(repo.listQueue().isEmpty()) // autoQueue not set
     }
+
+    @Test
+    fun aRestoredShowsBackCatalogueIsNotQueuedAsNew() = runTest {
+        val repo = repo()
+        val refresher = FakeRefresher()
+        repo.subscribe(
+            "p1",
+            Subscription(podcastId = "p1", subscribedAt = 0, autoDownload = false, autoQueue = true),
+            now = 0,
+        )
+        repo.upsertEpisodes(listOf(episode("old", 1), episode("older", 0)))
+        refresher.results = listOf(
+            RefreshResult("p1", listOf("old", "older"), unchanged = false, initial = true),
+        )
+
+        service(repo, refresher).refreshAndAutoDownload()
+
+        assertTrue(repo.listQueue().isEmpty())
+    }
+
+    @Test
+    fun refreshingOneShowAppliesItsRulesAndReportsFailure() = runTest {
+        val repo = repo()
+        repo.subscribe(
+            "p1",
+            Subscription(podcastId = "p1", subscribedAt = 0, autoDownload = false, autoQueue = true),
+            now = 0,
+        )
+        repo.upsertEpisodes(listOf(episode("fresh", 1)))
+        var result = RefreshResult("p1", listOf("fresh"), unchanged = false)
+        val refresher = object : FeedRefreshing {
+            override suspend fun fetchFeed(feedUrl: String, conditional: Boolean) = result
+            override suspend fun refreshAllSubscriptions(concurrency: Int) = emptyList<RefreshResult>()
+        }
+        val service = service(repo, refresher)
+
+        assertEquals(null, service.refreshFeed("https://x/feed"))
+        assertEquals(listOf("fresh"), repo.listQueue().map { it.episodeId })
+
+        result = RefreshResult("p1", emptyList(), unchanged = false, error = "HTTP 500")
+        assertEquals("HTTP 500", service.refreshFeed("https://x/feed"))
+    }
 }

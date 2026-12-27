@@ -1,6 +1,7 @@
 package app.filterpod
 
 import android.app.Application
+import app.filterpod.shared.data.BackupExporter
 import app.filterpod.shared.data.BackupImporter
 import app.filterpod.shared.data.Repo
 import app.filterpod.shared.db.DriverFactory
@@ -10,6 +11,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 
 /**
@@ -92,17 +95,12 @@ class FilterPodApp : Application(), coil3.SingletonImageLoader.Factory {
             },
             downloadDeleter = { episodeId -> downloader.delete(episodeId) },
             now = { System.currentTimeMillis() },
+            writeLibraryBackup = { backUpLibrary() },
             newEpisodes = { subscription, episodes ->
                 val show = repo.getPodcast(subscription.podcastId)?.title ?: "New episode"
                 notifier.notifyNewEpisodes(subscription, episodes, show)
             },
         )
-
-        // The UI's refresh seam, pointed at the real feed layer (the UI was built
-        // against a stub while the feeds port was still in flight).
-        app.filterpod.ui.FeedRefresh.delegate = { _, _, podcast ->
-            refresher.fetchFeed(podcast.feedUrl)
-        }
 
         appScope.launch {
             repo.initialize()
@@ -124,12 +122,43 @@ class FilterPodApp : Application(), coil3.SingletonImageLoader.Factory {
             }
 
             controller.start()
+            backUpLibrary()
+            downloader.watchForUnmeteredNetwork()
+            downloader.resumePending()
 
             // Background startup work, ordered cheapest-first: refresh feeds (new
             // episodes apply auto-queue/auto-download rules), then sweep the
             // downloaded backlog for missing filter maps.
-            runCatching { subscriptions.refreshAndAutoDownload() }
+            try {
+                subscriptions.refreshAndAutoDownload()
+            } catch (error: Exception) {
+                android.util.Log.w("FilterPod", "startup refresh failed: ${error.message}")
+            }
             prefilter.prefilterDownloadedBacklog()
+        }
+    }
+
+    private val backupLock = Mutex()
+
+    /**
+     * Rewrites the snapshot Android's backup picks up. Called when the library changes
+     * and when the app leaves the screen, which between them cover everything in it.
+     */
+    fun backUpLibrary() {
+        appScope.launch(Dispatchers.IO) {
+            backupLock.withLock {
+                try {
+                    val contents = BackupExporter(repo).export(System.currentTimeMillis()) ?: return@withLock
+                    val target = File(filesDir, BackupImporter.BACKUP_RELATIVE_PATH)
+                    target.parentFile?.mkdirs()
+                    // Written aside and renamed: a half-written file is no backup at all.
+                    val partial = File(target.path + ".tmp")
+                    partial.writeText(contents)
+                    if (!partial.renameTo(target)) error("could not replace ${target.name}")
+                } catch (error: Exception) {
+                    android.util.Log.w("FilterPod", "library backup failed: ${error.message}")
+                }
+            }
         }
     }
 

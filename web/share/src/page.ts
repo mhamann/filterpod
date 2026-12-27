@@ -11,7 +11,7 @@
 
 import type { AppLink } from "./apps";
 import type { Item, Show } from "./feed";
-import { html, raw, type Raw } from "./html";
+import { escape, html, raw, type Raw } from "./html";
 import { episodePath, podcastPath } from "./links";
 import { RELEASES_URL, REPO, type Release } from "./release";
 
@@ -77,13 +77,18 @@ function clip(text: string, max: number): string {
 
 /** Escaped show notes with bare URLs turned into links. */
 function notes(text: string): Raw {
-  const escaped = html`${clip(text, 5000)}`.value;
-  return raw(
-    escaped.replace(
-      /https?:\/\/[^\s<]+[^\s<.,;:!?)'"&]/g,
-      (url) => `<a href="${url}" rel="nofollow noopener ugc" target="_blank">${url}</a>`,
-    ),
-  );
+  // Found before escaping, not after: in escaped text a quote or bracket that ends the
+  // address is spelled `&quot;` or `&gt;`, which reads as more of the address.
+  const source = clip(text, 5000);
+  let out = "";
+  let last = 0;
+  for (const m of source.matchAll(/https?:\/\/[^\s<>"]*[^\s<>".,;:!?)'\]]/g)) {
+    const url = escape(m[0]);
+    out += escape(source.slice(last, m.index));
+    out += `<a href="${url}" rel="nofollow noopener ugc" target="_blank">${url}</a>`;
+    last = m.index + m[0].length;
+  }
+  return raw(out + escape(source.slice(last)));
 }
 
 function artwork(url: string | null, alt: string): Raw {

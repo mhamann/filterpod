@@ -114,10 +114,13 @@ class Repo(
     }
 
     suspend fun updateSettings(update: (Settings) -> Settings) = withContext(io) {
-        val current = q.getKv(KEY_SETTINGS).executeAsOneOrNull()
-            ?.let { json.decodeFromString(Settings.serializer(), it) }
-            ?: DEFAULT_SETTINGS
-        q.putKv(KEY_SETTINGS, json.encodeToString(Settings.serializer(), update(current)))
+        // One transaction, so two settings changed at once cannot overwrite each other.
+        db.transaction {
+            val current = q.getKv(KEY_SETTINGS).executeAsOneOrNull()
+                ?.let { json.decodeFromString(Settings.serializer(), it) }
+                ?: DEFAULT_SETTINGS
+            q.putKv(KEY_SETTINGS, json.encodeToString(Settings.serializer(), update(current)))
+        }
     }
 
     suspend fun getActiveProfile(): FilterProfile {
@@ -242,7 +245,11 @@ class Repo(
 
     suspend fun subscribe(podcastId: String, base: Subscription? = null, now: Long): Subscription =
         withContext(io) {
-            val subscription = base ?: Subscription(podcastId = podcastId, subscribedAt = now)
+            // Downloads are off unless asked for: following a show is not a request to
+            // fill the phone with it. (The model's own default is true because that is
+            // what a stored row without the field means.)
+            val subscription = base
+                ?: Subscription(podcastId = podcastId, subscribedAt = now, autoDownload = false)
             q.upsertSubscription(subscription.podcastId, subscription.subscribedAt,
                 json.encodeToString(Subscription.serializer(), subscription))
             subscription
@@ -347,6 +354,10 @@ class Repo(
             .take(limit)
     }
 
+    suspend fun listProgress(): List<Progress> = withContext(io) {
+        q.listAllProgress().executeAsList().map { json.decodeFromString(Progress.serializer(), it) }
+    }
+
     fun observeProgress(): Flow<List<Progress>> =
         q.listAllProgress().asFlow().mapToList(io).mapListJson(Progress.serializer())
 
@@ -363,11 +374,13 @@ class Repo(
     }
 
     suspend fun patchDownload(episodeId: String, patch: (Download) -> Download) = withContext(io) {
-        val existing = q.getDownload(episodeId).executeAsOneOrNull()
-            ?.let { json.decodeFromString(Download.serializer(), it) } ?: return@withContext
-        val updated = patch(existing)
-        q.upsertDownload(updated.episodeId, updated.state.name, updated.startedAt,
-            json.encodeToString(Download.serializer(), updated))
+        db.transaction {
+            val existing = q.getDownload(episodeId).executeAsOneOrNull()
+                ?.let { json.decodeFromString(Download.serializer(), it) } ?: return@transaction
+            val updated = patch(existing)
+            q.upsertDownload(updated.episodeId, updated.state.name, updated.startedAt,
+                json.encodeToString(Download.serializer(), updated))
+        }
     }
 
     suspend fun listDownloads(state: DownloadState? = null): List<Download> = withContext(io) {
@@ -396,11 +409,16 @@ class Repo(
      * same wordlist, same profile, not failed. Anything else vouches for audio these
      * rules never examined — discarded, exactly as the TypeScript drivers do.
      */
-    suspend fun getValidFilterMap(episodeId: String, profileId: String): FilterMap? {
+    suspend fun getValidFilterMap(
+        episodeId: String,
+        profileId: String,
+        /** From [wordlistVersionFor]; the user's own words are part of the rules. */
+        wordlistVersion: String = WORDLIST_VERSION,
+    ): FilterMap? {
         val stored = getFilterMap(episodeId) ?: return null
         val valid = stored.status != FilterMapStatus.FAILED &&
             stored.engineVersion == ENGINE_VERSION &&
-            stored.wordlistVersion == WORDLIST_VERSION &&
+            stored.wordlistVersion == wordlistVersion &&
             stored.profileId == profileId
         return if (valid) stored else null
     }
@@ -486,7 +504,10 @@ class Repo(
         db.transaction {
             val byId = q.listQueue().executeAsList()
                 .associateBy({ it.episodeId }, { QueueItem(it.episodeId, it.position.toInt(), it.addedAt) })
-            renumber(episodeIds.mapNotNull { byId[it] })
+            // Anything queued since the caller read the list goes after it. Left out, it
+            // would keep its old position and share a slot with a row just renumbered.
+            val listed = episodeIds.distinct()
+            renumber((listed + (byId.keys - listed.toSet())).mapNotNull { byId[it] })
         }
     }
 
