@@ -12,8 +12,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.palette.graphics.Palette
@@ -137,15 +137,13 @@ fun Modifier.artHaloGlow(color: Color, cornerRadius: Float = 14f): Modifier = dr
     if (color.alpha == 0f) return@drawBehind
     val blur = size.width * 0.09f
     drawIntoCanvas { canvas ->
-        val paint = Paint()
-        paint.asFrameworkPaint().apply {
+        // The platform's own paint and canvas: a blur mask has no Compose equivalent.
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             this.color = color.copy(alpha = 0.60f * color.alpha).toArgb()
             maskFilter = android.graphics.BlurMaskFilter(blur, android.graphics.BlurMaskFilter.Blur.NORMAL)
         }
-        canvas.drawRoundRect(
-            left = 0f, top = 0f, right = size.width, bottom = size.height,
-            radiusX = cornerRadius, radiusY = cornerRadius,
-            paint = paint,
+        canvas.nativeCanvas.drawRoundRect(
+            0f, 0f, size.width, size.height, cornerRadius, cornerRadius, paint,
         )
     }
 }
